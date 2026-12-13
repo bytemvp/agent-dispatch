@@ -277,7 +277,6 @@ async function runPostInstallDetect({ targetDir, cwd }) {
 
 function printHelp() {
   console.log(`Usage:
-  npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch [options]
   npx -y --allow-git=all github:bytemvp/agy-dispatch [options]
   node scripts/install.mjs [options]
 

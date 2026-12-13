@@ -39,34 +39,34 @@
 直接复制下面任意一句话发给 Antigravity，Agent 会自动完成下载、安装/升级与本机可用 Coding Agent 检测：
 
 ```text
-帮我安装 agy-dispatch skill：运行 `npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch`，完成后告诉我安装路径和本机检测到的可用 agent。
+帮我安装 agy-dispatch skill：运行 `npx -y --allow-git=all github:bytemvp/agy-dispatch`，完成后告诉我安装路径和本机检测到的可用 agent。
 ```
 
 如果你希望所有实质性编码任务都默认启用这套流程（同时自动写入全局 `always_on` Rule），直接发送：
 
 ```text
-帮我安装并全局启用 agy-dispatch skill：运行 `npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch --with-rule`，完成后告诉我安装路径和本机检测到的可用 agent。
+帮我安装并全局启用 agy-dispatch skill：运行 `npx -y --allow-git=all github:bytemvp/agy-dispatch --with-rule`，完成后告诉我安装路径和本机检测到的可用 agent。
 ```
 
 ### 方式二：终端一行命令安装（无需 `git clone`，重复运行即升级）
 
 ```bash
-# 全局安装到 ~/.gemini/config/skills/agy-dispatch，并自动探测本机可用 agent（跨 npm 版本 & 无需 git）
-npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch
+# 全局安装到 ~/.gemini/config/skills/agy-dispatch，并自动探测本机可用 agent
+npx -y --allow-git=all github:bytemvp/agy-dispatch
 
 # 全局安装并同时启用 always_on Rule（~/.gemini/config/rules/agy-dispatch.md）
-npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch --with-rule
+npx -y --allow-git=all github:bytemvp/agy-dispatch --with-rule
 
 # 仅安装到当前项目的 .agents/skills/agy-dispatch
-npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch --project .
+npx -y --allow-git=all github:bytemvp/agy-dispatch --project .
 
 # 卸载 skill（加 --with-rule 可一并卸载 Rule）
-npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch --uninstall --with-rule
+npx -y --allow-git=all github:bytemvp/agy-dispatch --uninstall --with-rule
 ```
 
 > 说明：
 > - 通过 `npx` 运行时会自动采用复制模式（`copy-auto`）安装，避免软链指向临时 `_npx` 缓存目录导致断链；再次运行同一命令会自动原地升级。
-> - 如需更短的命令，也可使用 `npx -y --allow-git=all github:bytemvp/agy-dispatch`（npm 12+ 默认禁用 git 拉取时需要 `--allow-git=all`）。
+> - `--allow-git=all` 用于兼容 npm 12+ 默认禁用 git 依赖拉取的策略（旧版 npm 会忽略或仅提示警告，也可直接省略运行 `npx -y github:bytemvp/agy-dispatch`）。
 
 ### 方式三：本地源码链接安装（适合二次开发）
 
@@ -128,7 +128,7 @@ node scripts/install.mjs --uninstall
 `agy-dispatch` 默认作为按需激活的 Skill（当你在提问中表达“出方案并让本地 agent 实施 / 弹出选择框 / 用 agy-dispatch”等意图时触发）。如果你希望**所有实质性编码任务**默认走这套流程，可以直接在安装时加上 `--with-rule` 自动写入 `~/.gemini/config/rules/agy-dispatch.md`：
 
 ```bash
-npx -y -p https://codeload.github.com/bytemvp/agy-dispatch/tar.gz/refs/heads/main agy-dispatch --with-rule
+npx -y --allow-git=all github:bytemvp/agy-dispatch --with-rule
 ```
 
 写入的规则内容如下（如需移除可运行 `--remove-rule`）：
