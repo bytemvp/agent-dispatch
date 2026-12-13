@@ -1,0 +1,16 @@
+{
+  "name": "antigravity-agent-worker",
+  "version": "0.1.0",
+  "description": "Antigravity skill for planning and reviewing code while delegating implementation to a user-selected local coding agent.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "install:skill": "node scripts/install.mjs",
+    "uninstall:skill": "node scripts/install.mjs --uninstall",
+    "detect": "node skills/agent-worker/scripts/worker.mjs detect"
+  }
+}
