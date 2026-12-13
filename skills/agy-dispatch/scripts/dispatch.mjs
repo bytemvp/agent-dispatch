@@ -50,10 +50,10 @@ export const BUILTIN_ADAPTERS = [
     supportsResume: true
   },
   {
-    id: 'gemini',
-    label: 'gemini',
-    command: 'gemini',
-    description: 'Gemini CLI (headless JSON mode with session resume)',
+    id: 'agy',
+    label: 'agy',
+    command: 'agy',
+    description: 'Antigravity CLI (-p headless JSON mode with conversation resume)',
     supportsResume: true
   }
 ];
@@ -171,8 +171,8 @@ export function loadConfig({
   configPath = null,
   homeDir = os.homedir()
 } = {}) {
-  const globalPath = path.join(homeDir, '.gemini', 'config', 'agent-worker.json');
-  const workspacePath = cwd ? path.join(path.resolve(cwd), '.agents', 'agent-worker.json') : null;
+  const globalPath = path.join(homeDir, '.gemini', 'config', 'agy-dispatch.json');
+  const workspacePath = cwd ? path.join(path.resolve(cwd), '.agents', 'agy-dispatch.json') : null;
   const explicitPath = configPath ? path.resolve(configPath) : null;
 
   const globalCfg = readJsonIfExists(globalPath);
@@ -190,10 +190,10 @@ export function loadConfig({
 }
 
 export function getRunsBaseDir() {
-  if (process.env.AGENT_WORKER_RUN_DIR) {
-    return path.resolve(process.env.AGENT_WORKER_RUN_DIR);
+  if (process.env.AGY_DISPATCH_RUN_DIR) {
+    return path.resolve(process.env.AGY_DISPATCH_RUN_DIR);
   }
-  return path.join(os.tmpdir(), 'agent-worker', 'runs');
+  return path.join(os.tmpdir(), 'agy-dispatch', 'runs');
 }
 
 function runGit(args, cwd) {
@@ -344,6 +344,8 @@ export function buildInvocation({
   const model = profile.model || null;
   const provider = profile.provider || null;
   const thinking = profile.thinking || null;
+  const effort = profile.effort || null;
+  const agent = profile.agent || null;
   const extraArgs = Array.isArray(profile.extraArgs) ? profile.extraArgs.map(String) : [];
   const effectivePerm = profile.permissionMode || permissionMode || 'workspace-write';
 
@@ -449,16 +451,18 @@ export function buildInvocation({
     };
   }
 
-  if (adapter === 'gemini') {
+  if (adapter === 'agy') {
     const permFlags = effectivePerm === 'danger-full-access'
-      ? ['--yolo']
-      : ['--approval-mode', 'auto_edit'];
-    const args = [];
+      ? ['--dangerously-skip-permissions']
+      : ['--mode', 'auto'];
+    const args = ['-p', '--output-format', 'json', '--disable-slash-commands', ...permFlags];
     if (isResume && sessionId) {
       args.push('--resume', sessionId);
     }
-    args.push('--output-format', 'json', ...permFlags);
     if (model) args.push('--model', model);
+    const agyEffort = effort || thinking;
+    if (agyEffort) args.push('--effort', agyEffort);
+    if (agent) args.push('--agent', agent);
     if (extraArgs.length) args.push(...extraArgs);
     return {
       args,
@@ -571,7 +575,7 @@ export function parseAdapterOutput({
         if (text) lastMessage = text;
       }
     }
-  } else if (adapter === 'claude' || adapter === 'gemini') {
+  } else if (adapter === 'claude' || adapter === 'agy') {
     let parsed = null;
     try {
       parsed = JSON.parse(raw);
@@ -580,7 +584,12 @@ export function parseAdapterOutput({
       parsed = events.length ? events[events.length - 1] : null;
     }
     if (parsed && typeof parsed === 'object') {
-      sessionId = parsed.session_id || parsed.sessionId || sessionId;
+      sessionId =
+        parsed.session_id ||
+        parsed.sessionId ||
+        parsed.conversation_id ||
+        parsed.conversationId ||
+        sessionId;
       lastMessage = (parsed.result || parsed.response || extractTextContent(parsed) || lastMessage).trim();
     }
   } else if (adapter === 'opencode') {
@@ -1153,11 +1162,11 @@ async function main() {
     console.log(
       [
         'Usage:',
-        '  worker.mjs detect [--cwd <dir>] [--config <path>]',
-        '  worker.mjs run --agent <id> --cwd <dir> (--prompt-file <path> | --prompt <text>) [--resume-run <runId>] [--isolation workspace|worktree] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>]',
-        '  worker.mjs diff --run-id <runId>',
-        '  worker.mjs worktree-apply --run-id <runId> [--force]',
-        '  worker.mjs worktree-clean --run-id <runId>'
+        '  dispatch.mjs detect [--cwd <dir>] [--config <path>]',
+        '  dispatch.mjs run --agent <id> --cwd <dir> (--prompt-file <path> | --prompt <text>) [--resume-run <runId>] [--isolation workspace|worktree] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>]',
+        '  dispatch.mjs diff --run-id <runId>',
+        '  dispatch.mjs worktree-apply --run-id <runId> [--force]',
+        '  dispatch.mjs worktree-clean --run-id <runId>'
       ].join('\n')
     );
     return;
@@ -1231,10 +1240,11 @@ async function main() {
 
 const isEntrypoint = (() => {
   if (!process.argv[1]) return false;
+  const eq = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+    return eq(fs.realpathSync(process.argv[1]), fs.realpathSync(__filename));
   } catch {
-    return path.resolve(process.argv[1]) === __filename;
+    return eq(path.resolve(process.argv[1]), __filename);
   }
 })();
 

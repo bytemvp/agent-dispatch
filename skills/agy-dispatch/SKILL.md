@@ -1,18 +1,18 @@
 ---
-name: agent-worker
+name: agy-dispatch
 description: >-
   Use when the user asks Antigravity (or agy CLI) to design the implementation plan
   and review/verify the code while delegating actual coding to a user-selected local
-  coding agent (such as pi, codex, claude, opencode, gemini, or custom CLI profiles).
+  coding agent (such as pi, codex, claude, opencode, agy, or custom CLI profiles).
   Triggers on requests like "出方案并让本地 agent 实施", "弹出选择框选本地 coding agent",
-  "plan and delegate implementation", or invoking agent-worker explicitly.
+  "plan and delegate implementation", or invoking agy-dispatch explicitly.
 ---
 
-# Agent Worker: Plan + Delegate + Review
+# agy-dispatch: Plan + Dispatch + Review
 
 Antigravity acts as **Architect & Code Reviewer**; a user-selected local coding CLI executes the implementation.
 
-Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for example, `skills/agent-worker` in the workspace or `~/.gemini/config/skills/agent-worker` globally), so `<runner>` is `node "<skill-dir>/scripts/worker.mjs"`.
+Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for example, `skills/agy-dispatch` in the workspace or `~/.gemini/config/skills/agy-dispatch` globally), so `<runner>` is `node "<skill-dir>/scripts/dispatch.mjs"`.
 
 ## Phase 1: Research & Plan
 
@@ -28,7 +28,7 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
 
 1. Run detection against the target workspace:
    ```bash
-   node "<skill-dir>/scripts/worker.mjs" detect --cwd "<workspace>"
+   node "<skill-dir>/scripts/dispatch.mjs" detect --cwd "<workspace>"
    ```
 2. Parse the JSON output (`agents`, `defaults`, `isGitRepo`).
 3. Present the concise plan to the user **and immediately call `ask_question`** in the same turn with a single-select question:
@@ -47,7 +47,7 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
    - Include: goal, workspace path, exact files/symbols to edit, step-by-step plan, constraints/edge cases, and the exact verification commands the worker should run before finishing.
 2. Run the selected worker:
    ```bash
-   node "<skill-dir>/scripts/worker.mjs" run \
+   node "<skill-dir>/scripts/dispatch.mjs" run \
      --agent "<selected-id>" \
      --cwd "<workspace>" \
      --prompt-file "<brief-path>"
@@ -73,7 +73,7 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
      - Write a structured Review Feedback markdown file listing: exact files & lines, root causes, actual failing command output, and a concrete fix checklist.
      - Resume the **same** worker run:
        ```bash
-       node "<skill-dir>/scripts/worker.mjs" run \
+       node "<skill-dir>/scripts/dispatch.mjs" run \
          --agent "<selected-id>" \
          --cwd "<workspace>" \
          --resume-run "<runId>" \
@@ -92,11 +92,11 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
 1. If `isolation === "worktree"`:
    - Apply verified changes back into `<workspace>`:
      ```bash
-     node "<skill-dir>/scripts/worker.mjs" worktree-apply --run-id "<runId>"
+     node "<skill-dir>/scripts/dispatch.mjs" worktree-apply --run-id "<runId>"
      ```
    - Clean up the temporary worktree:
      ```bash
-     node "<skill-dir>/scripts/worker.mjs" worktree-clean --run-id "<runId>"
+     node "<skill-dir>/scripts/dispatch.mjs" worktree-clean --run-id "<runId>"
      ```
    - Re-run a quick sanity check in `<workspace>` if needed after applying.
 2. Provide a concise final summary citing: chosen agent, total rounds, modified/created files, and observed verification results.

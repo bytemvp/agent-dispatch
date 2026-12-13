@@ -5,7 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { installSkill, uninstallSkill } from '../scripts/install.mjs';
+import {
+  DEFAULT_RULE_CONTENT,
+  installRule,
+  installSkill,
+  isEphemeralSourceDir,
+  parseArgs,
+  uninstallRule,
+  uninstallSkill
+} from '../scripts/install.mjs';
 import {
   applyWorktree,
   buildInvocation,
@@ -14,7 +22,7 @@ import {
   parseAdapterOutput,
   resolveCommand,
   runWorker
-} from '../skills/agent-worker/scripts/worker.mjs';
+} from '../skills/agy-dispatch/scripts/dispatch.mjs';
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -76,7 +84,7 @@ test('resolveCommand and detectAgents respect PATH, hideBuiltins, profiles, cust
 
   // Global config
   fs.writeFileSync(
-    path.join(homeDir, '.gemini', 'config', 'agent-worker.json'),
+    path.join(homeDir, '.gemini', 'config', 'agy-dispatch.json'),
     JSON.stringify({
       defaults: { maxAutoFixRounds: 3 },
       profiles: {
@@ -93,7 +101,7 @@ test('resolveCommand and detectAgents respect PATH, hideBuiltins, profiles, cust
 
   // Workspace config overrides maxAutoFixRounds, hides claude, removes 'to-remove' profile
   fs.writeFileSync(
-    path.join(wsDir, '.agents', 'agent-worker.json'),
+    path.join(wsDir, '.agents', 'agy-dispatch.json'),
     JSON.stringify({
       defaults: { maxAutoFixRounds: 4, hideBuiltins: ['claude'] },
       profiles: {
@@ -115,7 +123,7 @@ test('resolveCommand and detectAgents respect PATH, hideBuiltins, profiles, cust
 
   const unavailableIds = detected.unavailable.map((u) => u.id);
   assert.ok(unavailableIds.includes('opencode'));
-  assert.ok(unavailableIds.includes('gemini'));
+  assert.ok(unavailableIds.includes('agy'));
   assert.ok(unavailableIds.includes('claude-fast'));
   assert.ok(!unavailableIds.includes('claude'), 'hidden builtin should not appear in unavailable');
 
@@ -171,14 +179,31 @@ test('buildInvocation generates correct flags for all built-in adapters across i
   assert.ok(ocResume.args.includes('oc-9'));
   assert.ok(ocResume.args.includes('-f'));
 
-  // gemini
-  const gemEntry = { id: 'gemini', adapter: 'gemini', profile: {} };
-  const gemInit = buildInvocation({ agentEntry: gemEntry, promptText: 'hi', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'workspace-write', isResume: false });
-  assert.ok(gemInit.args.includes('--approval-mode'));
-  assert.ok(gemInit.args.includes('auto_edit'));
-  const gemResume = buildInvocation({ agentEntry: gemEntry, promptText: 'fix', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'danger-full-access', isResume: true, sessionId: 'g-2' });
-  assert.ok(gemResume.args.includes('--resume'));
-  assert.ok(gemResume.args.includes('--yolo'));
+  // agy
+  const agyEntry = {
+    id: 'agy-high',
+    adapter: 'agy',
+    profile: { model: 'gemini-3-pro', effort: 'high', agent: 'coder' }
+  };
+  const agyInit = buildInvocation({ agentEntry: agyEntry, promptText: 'hi', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'workspace-write', isResume: false });
+  assert.equal(agyInit.stdinText, 'hi');
+  assert.ok(agyInit.args.includes('-p'));
+  assert.ok(agyInit.args.includes('--output-format'));
+  assert.ok(agyInit.args.includes('json'));
+  assert.ok(agyInit.args.includes('--disable-slash-commands'));
+  assert.ok(agyInit.args.includes('--mode'));
+  assert.ok(agyInit.args.includes('auto'));
+  assert.ok(agyInit.args.includes('--model'));
+  assert.ok(agyInit.args.includes('gemini-3-pro'));
+  assert.ok(agyInit.args.includes('--effort'));
+  assert.ok(agyInit.args.includes('high'));
+  assert.ok(agyInit.args.includes('--agent'));
+  assert.ok(agyInit.args.includes('coder'));
+  const agyResume = buildInvocation({ agentEntry: agyEntry, promptText: 'fix', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'danger-full-access', isResume: true, sessionId: 'conv-42' });
+  assert.ok(agyResume.args.includes('--resume'));
+  assert.ok(agyResume.args.includes('conv-42'));
+  assert.ok(agyResume.args.includes('--dangerously-skip-permissions'));
+  assert.ok(!agyResume.args.includes('--mode'));
 });
 
 test('parseAdapterOutput extracts sessionId and lastMessage for JSONL and JSON outputs', () => {
@@ -194,6 +219,11 @@ test('parseAdapterOutput extracts sessionId and lastMessage for JSONL and JSON o
   const parsedClaude = parseAdapterOutput({ adapter: 'claude', stdout: claudeOut });
   assert.equal(parsedClaude.sessionId, 'cl-1');
   assert.equal(parsedClaude.lastMessage, 'All tests pass');
+
+  const agyOut = JSON.stringify({ conversation_id: 'agy-conv-9', result: 'Dispatched cleanly' });
+  const parsedAgy = parseAdapterOutput({ adapter: 'agy', stdout: agyOut });
+  assert.equal(parsedAgy.sessionId, 'agy-conv-9');
+  assert.equal(parsedAgy.lastMessage, 'Dispatched cleanly');
 });
 
 test('end-to-end runWorker + --resume-run tracks pre-existing dirty files, UTF-8 prompts, and session reuse', async () => {
@@ -238,8 +268,8 @@ if (!isResume) {
 `
   );
 
-  const prevRunDirEnv = process.env.AGENT_WORKER_RUN_DIR;
-  process.env.AGENT_WORKER_RUN_DIR = runBaseDir;
+  const prevRunDirEnv = process.env.AGY_DISPATCH_RUN_DIR;
+  process.env.AGY_DISPATCH_RUN_DIR = runBaseDir;
   try {
     const r1 = await runWorker({
       agentId: 'codex',
@@ -280,9 +310,9 @@ if (!isResume) {
     assert.match(trackedContent, /round2:mock-thread-777:请修复边界条件/);
   } finally {
     if (prevRunDirEnv === undefined) {
-      delete process.env.AGENT_WORKER_RUN_DIR;
+      delete process.env.AGY_DISPATCH_RUN_DIR;
     } else {
-      process.env.AGENT_WORKER_RUN_DIR = prevRunDirEnv;
+      process.env.AGY_DISPATCH_RUN_DIR = prevRunDirEnv;
     }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -313,8 +343,8 @@ console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', 
 `
   );
 
-  const prevRunDirEnv = process.env.AGENT_WORKER_RUN_DIR;
-  process.env.AGENT_WORKER_RUN_DIR = runBaseDir;
+  const prevRunDirEnv = process.env.AGY_DISPATCH_RUN_DIR;
+  process.env.AGY_DISPATCH_RUN_DIR = runBaseDir;
   try {
     const res = await runWorker({
       agentId: 'pi',
@@ -344,9 +374,9 @@ console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', 
     assert.equal(fs.existsSync(res.execCwd), false);
   } finally {
     if (prevRunDirEnv === undefined) {
-      delete process.env.AGENT_WORKER_RUN_DIR;
+      delete process.env.AGY_DISPATCH_RUN_DIR;
     } else {
-      process.env.AGENT_WORKER_RUN_DIR = prevRunDirEnv;
+      process.env.AGY_DISPATCH_RUN_DIR = prevRunDirEnv;
     }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -354,12 +384,12 @@ console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', 
 
 test('installSkill and uninstallSkill install and clean up target skill link', () => {
   const tmp = makeTempDir('aw-install-');
-  const targetDir = path.join(tmp, 'skills', 'agent-worker');
+  const targetDir = path.join(tmp, 'skills', 'agy-dispatch');
 
   const first = installSkill({ targetDir });
   assert.equal(first.action, 'installed');
   assert.ok(fs.existsSync(path.join(targetDir, 'SKILL.md')));
-  assert.ok(fs.existsSync(path.join(targetDir, 'scripts', 'worker.mjs')));
+  assert.ok(fs.existsSync(path.join(targetDir, 'scripts', 'dispatch.mjs')));
 
   const second = installSkill({ targetDir });
   assert.equal(second.action, 'already-linked');
@@ -367,6 +397,92 @@ test('installSkill and uninstallSkill install and clean up target skill link', (
   const removed = uninstallSkill({ targetDir });
   assert.equal(removed.action, 'uninstalled');
   assert.equal(fs.existsSync(targetDir), false);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('ephemeral npx source auto-copies, idempotently updates managed skill, and protects non-skill directories', () => {
+  const tmp = makeTempDir('aw-npx-');
+  const fakeNpxSkill = path.join(tmp, 'cache', '_npx', 'abc123', 'node_modules', 'agy-dispatch', 'skills', 'agy-dispatch');
+  const targetDir = path.join(tmp, 'home', '.gemini', 'config', 'skills', 'agy-dispatch');
+  fs.mkdirSync(path.join(fakeNpxSkill, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(fakeNpxSkill, 'SKILL.md'), '---\nname: agy-dispatch\n---\nv1\n', 'utf8');
+  fs.writeFileSync(path.join(fakeNpxSkill, 'scripts', 'dispatch.mjs'), 'export function detectAgents() { return { agents: [], unavailable: [], isGitRepo: false }; }\n', 'utf8');
+
+  assert.equal(isEphemeralSourceDir(fakeNpxSkill), true);
+  assert.equal(isEphemeralSourceDir(path.join(tmp, 'repo', 'skills', 'agy-dispatch')), false);
+
+  const first = installSkill({ sourceDir: fakeNpxSkill, targetDir });
+  assert.equal(first.action, 'installed');
+  assert.equal(first.mode, 'copy-auto');
+  assert.equal(fs.lstatSync(targetDir).isSymbolicLink(), false);
+  assert.match(fs.readFileSync(path.join(targetDir, 'SKILL.md'), 'utf8'), /v1/);
+
+  // Re-running from ephemeral source updates cleanly in place
+  fs.writeFileSync(path.join(fakeNpxSkill, 'SKILL.md'), '---\nname: agy-dispatch\n---\nv2\n', 'utf8');
+  const second = installSkill({ sourceDir: fakeNpxSkill, targetDir });
+  assert.equal(second.action, 'updated');
+  assert.equal(second.mode, 'copy-auto');
+  assert.match(fs.readFileSync(path.join(targetDir, 'SKILL.md'), 'utf8'), /v2/);
+
+  // Non-skill directory should not be clobbered without --force even in ephemeral mode
+  const unmanagedDir = path.join(tmp, 'unmanaged');
+  fs.mkdirSync(unmanagedDir, { recursive: true });
+  fs.writeFileSync(path.join(unmanagedDir, 'notes.txt'), 'keep me\n', 'utf8');
+  assert.throws(() => installSkill({ sourceDir: fakeNpxSkill, targetDir: unmanagedDir }), /Target already exists/);
+  assert.equal(fs.readFileSync(path.join(unmanagedDir, 'notes.txt'), 'utf8'), 'keep me\n');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('install CLI supports --workspace, --with-rule, post-install detect JSON, and --uninstall', () => {
+  const tmp = makeTempDir('aw-cli-');
+  const wsDir = path.join(tmp, 'project');
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  const parsed = parseArgs(['--workspace', wsDir, '--with-rule', '--copy'], { homeDir: tmp, cwd: tmp });
+  assert.equal(parsed.scope, 'workspace');
+  assert.equal(parsed.target, path.join(wsDir, '.agents', 'skills', 'agy-dispatch'));
+  assert.equal(parsed.rulePath, path.join(wsDir, '.agents', 'rules', 'agy-dispatch.md'));
+  assert.throws(() => parseArgs(['--workspace', wsDir, '--target', tmp]), /Cannot specify both/);
+
+  const installScript = path.resolve('scripts/install.mjs');
+  const res = spawnSync(process.execPath, [installScript, '--workspace', wsDir, '--with-rule', '--copy'], {
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.equal(res.status, 0, `install CLI failed: ${res.stderr}`);
+  const payload = JSON.parse(res.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.scope, 'workspace');
+  assert.equal(payload.action, 'installed');
+  assert.equal(payload.rule.action, 'installed');
+  assert.ok(Array.isArray(payload.detected.available));
+  assert.ok(Array.isArray(payload.detected.unavailable));
+  for (const agent of payload.detected.available) {
+    assert.ok(agent.kind, 'available agent should include kind');
+    assert.ok(agent.resolvedPath, 'available agent should include resolvedPath');
+  }
+  assert.equal(fs.readFileSync(payload.rule.rulePath, 'utf8'), DEFAULT_RULE_CONTENT);
+
+  // Rule idempotency & removal
+  const ruleAgain = installRule({ rulePath: payload.rule.rulePath });
+  assert.equal(ruleAgain.action, 'already-configured');
+
+  const unres = spawnSync(process.execPath, [installScript, '--workspace', wsDir, '--uninstall', '--with-rule'], {
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.equal(unres.status, 0, `uninstall CLI failed: ${unres.stderr}`);
+  const unpayload = JSON.parse(unres.stdout);
+  assert.equal(unpayload.ok, true);
+  assert.equal(unpayload.action, 'uninstalled');
+  assert.equal(unpayload.rule.action, 'uninstalled');
+  assert.equal(fs.existsSync(payload.targetDir), false);
+  assert.equal(fs.existsSync(payload.rule.rulePath), false);
+
+  const ruleMissing = uninstallRule({ rulePath: payload.rule.rulePath });
+  assert.equal(ruleMissing.action, 'not-installed');
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });

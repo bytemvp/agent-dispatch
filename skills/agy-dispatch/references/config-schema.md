@@ -1,10 +1,10 @@
-# `agent-worker` Configuration Schema
+# `agy-dispatch` Configuration Schema
 
-`worker.mjs` loads and merges configuration in the following order (later sources override earlier ones):
+`dispatch.mjs` loads and merges configuration in the following order (later sources override earlier ones):
 
 1. Built-in defaults
-2. Global config: `~/.gemini/config/agent-worker.json`
-3. Workspace config: `<workspace>/.agents/agent-worker.json`
+2. Global config: `~/.gemini/config/agy-dispatch.json`
+3. Workspace config: `<workspace>/.agents/agy-dispatch.json`
 4. Explicit CLI override: `--config <path>`
 
 ## Full Schema
@@ -32,6 +32,12 @@
       "description": "pi with sonnet model and high thinking",
       "model": "sonnet",
       "thinking": "high"
+    },
+    "agy-high": {
+      "adapter": "agy",
+      "label": "agy (high effort)",
+      "description": "Antigravity CLI with high reasoning effort",
+      "effort": "high"
     }
   },
   "customAgents": [
@@ -56,16 +62,18 @@
 - `permissionMode` (`"workspace-write" | "danger-full-access"`, default `"workspace-write"`): Headless execution sandbox/approval mode.
 - `isolation` (`"workspace" | "worktree"`, default `"workspace"`): Whether the worker edits the workspace directly or runs in a temporary detached Git worktree.
 - `timeoutSeconds` (`number`, default `900`): Hard timeout per worker invocation.
-- `hideBuiltins` (`string[]`, default `[]`): Built-in agent IDs (`"pi"`, `"codex"`, `"claude"`, `"opencode"`, `"gemini"`) to omit from the selector list.
+- `hideBuiltins` (`string[]`, default `[]`): Built-in agent IDs (`"pi"`, `"codex"`, `"claude"`, `"opencode"`, `"agy"`) to omit from the selector list.
 
 ### `profiles`
 Map of `<profileId>` -> preset object. Each preset appears flat in the single-step `ask_question` selector whenever its base `adapter` command is installed on `PATH`. Set a profile value to `null` in a workspace config to remove a global profile.
-- `adapter` (`"pi" | "codex" | "claude" | "opencode" | "gemini"`, required)
+- `adapter` (`"pi" | "codex" | "claude" | "opencode" | "agy"`, required)
 - `label` (`string`, optional): Display label in the selector.
 - `description` (`string`, optional): Helper description.
 - `provider` (`string`, optional, `pi` only): Passed as `--provider`.
 - `model` (`string`, optional): Passed via the adapter's model flag.
-- `thinking` (`string`, optional, `pi` only): Passed as `--thinking`.
+- `thinking` (`string`, optional, `pi` / `agy`): Passed as `--thinking` for `pi` (and falls back to `--effort` for `agy`).
+- `effort` (`string`, optional, `agy` only): Passed as `--effort` (`none|low|medium|high|xhigh|max`).
+- `agent` (`string`, optional, `agy` only): Passed as `--agent`.
 - `permissionMode` (`string`, optional): Per-profile permission override.
 - `extraArgs` (`string[]`, optional): Additional CLI flags appended cleanly.
 
