@@ -169,8 +169,8 @@ export function installSkill({
   }
 
   const ephemeral = isEphemeralSourceDir(sourceDir);
-  const useCopy = copy !== undefined ? copy : ephemeral;
-  const allowAutoUpdate = autoUpdate !== undefined ? autoUpdate : ephemeral;
+  const useCopy = copy !== undefined ? copy : true;
+  const allowAutoUpdate = autoUpdate !== undefined ? autoUpdate : useCopy;
 
   fs.mkdirSync(path.dirname(targetDir), { recursive: true });
 
@@ -285,8 +285,8 @@ Options:
   --target <dir>     Install into a custom directory
   --with-rule        Also install always_on rule (global or workspace)
   --remove-rule      Remove the installed always_on rule
-  --copy             Copy skill files instead of symlinking (auto-enabled under npx)
-  --link             Force symlink/junction mode
+  --copy             Copy skill files into target directory (default; required for Antigravity skill discovery on Windows)
+  --link             Use symlink/junction mode instead of copying
   --force            Overwrite existing target directory
   --no-detect        Skip post-install local coding agent detection
   --uninstall        Uninstall the skill (combine with --with-rule/--remove-rule to also remove rule)

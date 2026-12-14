@@ -41,25 +41,31 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
    - If **"由 Antigravity 直接实施（不委派外部 agent）"**: implement the plan directly with your own tools, then verify and report.
    - Otherwise: map the chosen option back to its `id` and proceed to Phase 3.
 
-## Phase 3: Dispatch Implementation
+## Phase 3: Dispatch Implementation (with Live Progress Visibility)
 
 1. Write a self-contained implementation brief markdown file in your scratch/temp directory (never inside the target repo unless requested):
    - Include: goal, workspace path, exact files/symbols to edit, step-by-step plan, constraints/edge cases, and the exact verification commands the worker should run before finishing.
-2. Run the selected worker:
+2. Call `update_focus("Dispatching <selected-id> to implement changes")` and launch the selected worker via `run_command`:
    ```bash
    node "<skill-dir>/scripts/dispatch.mjs" run \
      --agent "<selected-id>" \
      --cwd "<workspace>" \
      --prompt-file "<brief-path>"
    ```
+   - `dispatch.mjs run` streams live formatted progress lines (`[<agent> #<round> mm:ss] 💭/🔧/✏️/💬 ...`) to **`stderr`** by default (visible immediately inside the Antigravity command card) while keeping **`stdout`** clean JSON.
+   - Set `WaitMsBeforeAsync: 10000` and **`NotificationTimeoutSeconds: 25`** so Antigravity is automatically notified if the worker is still running.
    - Optional overrides (only if user requested or plan requires): `--isolation worktree` (git repos only) or `--permission danger-full-access`.
-3. Parse the JSON output (`ok`, `runId`, `round`, `sessionId`, `execCwd`, `changedFiles`, `newUntrackedFiles`, `artifacts.diffFile`, `lastMessage`, `stderrPreview`).
+3. **Live Progress Relay (while the worker is still running)**:
+   - Whenever the `NotificationTimeoutSeconds` notification arrives (command still running), call `manage_task(Action: "status", TaskId: "<taskId>")` **once** to inspect the latest `[<agent> #<round> ...]` lines from `stderr`.
+   - Call `update_focus("<selected-id>: <concise current action>")` and output a brief 1–2 line visible progress update to the user summarizing what the external agent has done so far (files read/modified, commands executed).
+   - Do **not** busy-poll in a loop; end the turn after relaying the update so the system wakes you automatically when the worker finishes.
+4. Once the worker finishes, parse the `stdout` JSON output (`ok`, `runId`, `round`, `sessionId`, `execCwd`, `changedFiles`, `newUntrackedFiles`, `activityLog`, `activityTotalSteps`, `artifacts.progressLog`, `artifacts.diffFile`, `lastMessage`, `stderrPreview`).
 
 ## Phase 4: Independent Code Review & Verification
 
 **Never rely solely on the worker's self-report.** Even when `ok: true`, always verify independently:
 
-1. Inspect `changedFiles`, `newUntrackedFiles`, and `preExistingDirtyFiles` (if `isolation` is `worktree`, inspect files under `execCwd`).
+1. Review `activityLog` (or `artifacts.progressLog`) to see the exact operations the worker performed, then inspect `changedFiles`, `newUntrackedFiles`, and `preExistingDirtyFiles` (if `isolation` is `worktree`, inspect files under `execCwd`).
 2. Read `artifacts.diffFile` and open modified/new files directly to review correctness, edge cases, style, security, and adherence to the plan.
 3. Run the planned verification commands (tests, typecheck, build) yourself in `execCwd` and observe actual exit codes and output.
 
@@ -99,7 +105,9 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
      node "<skill-dir>/scripts/dispatch.mjs" worktree-clean --run-id "<runId>"
      ```
    - Re-run a quick sanity check in `<workspace>` if needed after applying.
-2. Provide a concise final summary citing: chosen agent, total rounds, modified/created files, and observed verification results.
+2. Provide a concise final summary citing:
+   - Chosen agent, total rounds, modified/created files, and observed verification results
+   - A compact **Worker Execution Trace** (distilled from `activityLog` / `artifacts.progressLog`) showing the key operations the external agent performed (commands run, files edited, major milestones) and linking `artifacts.progressLog` when helpful.
 
 ## References
 

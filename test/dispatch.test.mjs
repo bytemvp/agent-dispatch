@@ -19,6 +19,8 @@ import {
   buildInvocation,
   cleanWorktree,
   detectAgents,
+  extractLiveEvents,
+  formatElapsed,
   parseAdapterOutput,
   resolveCommand,
   runWorker
@@ -166,6 +168,9 @@ test('buildInvocation generates correct flags for all built-in adapters across i
   // claude
   const claudeEntry = { id: 'claude', adapter: 'claude', profile: {} };
   const claudeInit = buildInvocation({ agentEntry: claudeEntry, promptText: 'hello', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'workspace-write', isResume: false });
+  assert.ok(claudeInit.args.includes('--output-format'));
+  assert.ok(claudeInit.args.includes('stream-json'));
+  assert.ok(claudeInit.args.includes('--verbose'));
   assert.ok(claudeInit.args.includes('--permission-mode'));
   assert.ok(claudeInit.args.includes('acceptEdits'));
   const claudeResume = buildInvocation({ agentEntry: claudeEntry, promptText: 'fix', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'danger-full-access', isResume: true, sessionId: 'c-1' });
@@ -186,10 +191,11 @@ test('buildInvocation generates correct flags for all built-in adapters across i
     profile: { model: 'gemini-3-pro', effort: 'high', agent: 'coder' }
   };
   const agyInit = buildInvocation({ agentEntry: agyEntry, promptText: 'hi', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'workspace-write', isResume: false });
-  assert.equal(agyInit.stdinText, 'hi');
-  assert.ok(agyInit.args.includes('-p'));
+  assert.equal(agyInit.stdinText, null);
+  assert.equal(agyInit.args[agyInit.args.length - 2], '-p');
+  assert.equal(agyInit.args[agyInit.args.length - 1], 'hi');
   assert.ok(agyInit.args.includes('--output-format'));
-  assert.ok(agyInit.args.includes('json'));
+  assert.ok(agyInit.args.includes('stream-json'));
   assert.ok(agyInit.args.includes('--disable-slash-commands'));
   assert.ok(agyInit.args.includes('--mode'));
   assert.ok(agyInit.args.includes('auto'));
@@ -215,15 +221,92 @@ test('parseAdapterOutput extracts sessionId and lastMessage for JSONL and JSON o
   assert.equal(parsedCodex.sessionId, 'th-abc');
   assert.equal(parsedCodex.lastMessage, 'Done!');
 
-  const claudeOut = JSON.stringify({ session_id: 'cl-1', result: 'All tests pass' });
+  const claudeOut = [
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cl-stream-1' }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working...' }] } }),
+    JSON.stringify({ type: 'result', result: 'All tests pass' })
+  ].join('\n');
   const parsedClaude = parseAdapterOutput({ adapter: 'claude', stdout: claudeOut });
-  assert.equal(parsedClaude.sessionId, 'cl-1');
+  assert.equal(parsedClaude.sessionId, 'cl-stream-1');
   assert.equal(parsedClaude.lastMessage, 'All tests pass');
 
-  const agyOut = JSON.stringify({ conversation_id: 'agy-conv-9', result: 'Dispatched cleanly' });
+  const agyOut = [
+    JSON.stringify({ event: 'init', conversation_id: 'agy-conv-9', init: { cwd: '/ws' } }),
+    JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'agy-conv-9', step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Dispatched ' } }),
+    JSON.stringify({ event: 'result', result: { conversation_id: 'agy-conv-9', status: 'SUCCESS', response: 'Dispatched cleanly\n' } })
+  ].join('\n');
   const parsedAgy = parseAdapterOutput({ adapter: 'agy', stdout: agyOut });
   assert.equal(parsedAgy.sessionId, 'agy-conv-9');
   assert.equal(parsedAgy.lastMessage, 'Dispatched cleanly');
+});
+
+test('extractLiveEvents formats streaming events across codex, pi, claude/agy, opencode, and custom adapters', () => {
+  assert.equal(formatElapsed(0), '00:00');
+  assert.equal(formatElapsed(65_000), '01:05');
+
+  const codexCmd = extractLiveEvents('codex', JSON.stringify({
+    type: 'item.started',
+    item: { type: 'command_execution', command: 'npm test' }
+  }));
+  assert.equal(codexCmd.length, 1);
+  assert.equal(codexCmd[0].kind, 'command');
+  assert.match(codexCmd[0].text, /npm test/);
+
+  const codexFile = extractLiveEvents('codex', JSON.stringify({
+    type: 'item.completed',
+    item: { type: 'file_change', changes: [{ kind: 'update', path: 'src/app.js' }] }
+  }));
+  assert.equal(codexFile[0].kind, 'file');
+  assert.match(codexFile[0].text, /src\/app\.js/);
+
+  const piTool = extractLiveEvents('pi', JSON.stringify({
+    type: 'tool_execution_start',
+    toolName: 'edit',
+    args: { path: 'src/index.ts' }
+  }));
+  assert.equal(piTool[0].kind, 'tool');
+  assert.match(piTool[0].text, /edit.*src\/index\.ts/);
+
+  const claudeBlocks = extractLiveEvents('claude', JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'thinking', thinking: 'Checking edge cases' },
+        { type: 'tool_use', name: 'Bash', input: { command: 'pytest -q' } },
+        { type: 'text', text: 'Updated parser' }
+      ]
+    }
+  }));
+  assert.deepEqual(claudeBlocks.map((e) => e.kind), ['thinking', 'tool', 'message']);
+
+  const agyInitEv = extractLiveEvents('agy', JSON.stringify({
+    event: 'init',
+    conversation_id: 'agy-conv-1'
+  }));
+  assert.equal(agyInitEv[0].kind, 'start');
+  const agyStepEv = extractLiveEvents('agy', JSON.stringify({
+    event: 'step_update',
+    step_update: { step_type: 'run_command', state: 'ACTIVE', command: 'npm test' }
+  }));
+  assert.equal(agyStepEv[0].kind, 'tool');
+  assert.match(agyStepEv[0].text, /run_command.*npm test/);
+  const agyResEv = extractLiveEvents('agy', JSON.stringify({
+    event: 'result',
+    result: { status: 'SUCCESS', response: 'Done in agy' }
+  }));
+  assert.equal(agyResEv[0].kind, 'message');
+  assert.match(agyResEv[0].text, /Done in agy/);
+
+  const ocTool = extractLiveEvents('opencode', JSON.stringify({
+    type: 'tool_use',
+    part: { tool: 'bash', state: { input: { command: 'ls -la' } } }
+  }));
+  assert.equal(ocTool[0].kind, 'tool');
+  assert.match(ocTool[0].text, /ls -la/);
+
+  const customLine = extractLiveEvents('custom', 'plain log line');
+  assert.equal(customLine[0].kind, 'info');
+  assert.equal(customLine[0].text, 'plain log line');
 });
 
 test('end-to-end runWorker + --resume-run tracks pre-existing dirty files, UTF-8 prompts, and session reuse', async () => {
@@ -382,17 +465,24 @@ console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', 
   }
 });
 
-test('installSkill and uninstallSkill install and clean up target skill link', () => {
+test('installSkill and uninstallSkill install as real directory by default, support --link, and clean up', () => {
   const tmp = makeTempDir('aw-install-');
   const targetDir = path.join(tmp, 'skills', 'agy-dispatch');
 
   const first = installSkill({ targetDir });
   assert.equal(first.action, 'installed');
+  assert.equal(first.mode, 'copy');
+  assert.equal(fs.lstatSync(targetDir).isSymbolicLink(), false);
   assert.ok(fs.existsSync(path.join(targetDir, 'SKILL.md')));
   assert.ok(fs.existsSync(path.join(targetDir, 'scripts', 'dispatch.mjs')));
 
   const second = installSkill({ targetDir });
-  assert.equal(second.action, 'already-linked');
+  assert.equal(second.action, 'updated');
+
+  const linked = installSkill({ targetDir, copy: false, force: true });
+  assert.equal(linked.action, 'updated');
+  const linkedAgain = installSkill({ targetDir, copy: false });
+  assert.equal(linkedAgain.action, 'already-linked');
 
   const removed = uninstallSkill({ targetDir });
   assert.equal(removed.action, 'uninstalled');
@@ -485,4 +575,103 @@ test('install CLI supports --workspace, --with-rule, post-install detect JSON, a
   assert.equal(ruleMissing.action, 'not-installed');
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('runWorker streams live progress to onProgress, progressLog, activityLog, and CLI stderr without polluting stdout JSON', async () => {
+  const tmp = makeTempDir('aw-stream-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'codex',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const outIdx = args.indexOf('-o');
+const outFile = outIdx !== -1 ? args[outIdx + 1] : null;
+fs.readFileSync(0, 'utf8');
+
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-live-1' }));
+console.log(JSON.stringify({ type: 'item.started', item: { type: 'command_execution', command: 'npm test' } }));
+console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'npm test', exit_code: 0 } }));
+fs.writeFileSync(path.join(process.cwd(), 'tracked.txt'), 'streamed-update\\n', 'utf8');
+console.log(JSON.stringify({ type: 'item.completed', item: { type: 'file_change', changes: [{ kind: 'update', path: 'tracked.txt' }] } }));
+console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'All done!' } }));
+if (outFile) fs.writeFileSync(outFile, 'All done!', 'utf8');
+`
+  );
+
+  const prevRunDirEnv = process.env.AGY_DISPATCH_RUN_DIR;
+  process.env.AGY_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    const liveLines = [];
+    const res = await runWorker({
+      agentId: 'codex',
+      cwd: repoDir,
+      promptText: 'run live stream test',
+      homeDir,
+      envPath: binDir,
+      onProgress: (entry) => liveLines.push(entry)
+    });
+
+    assert.equal(res.ok, true);
+    assert.ok(fs.existsSync(res.artifacts.progressLog));
+    assert.ok(res.activityTotalSteps >= 5);
+    assert.ok(liveLines.some((e) => e.kind === 'command' && e.text.includes('npm test')));
+    assert.ok(liveLines.some((e) => e.kind === 'file' && e.text.includes('tracked.txt')));
+    assert.ok(liveLines.some((e) => e.kind === 'done'));
+
+    const logText = fs.readFileSync(res.artifacts.progressLog, 'utf8');
+    assert.match(logText, /\[codex #1 \d\d:\d\d\] 🔧 执行命令: npm test/);
+    assert.match(logText, /\[codex #1 \d\d:\d\d\] ✏️ 文件变更: update tracked\.txt/);
+
+    // Verify CLI mode streams progress to stderr while keeping stdout valid JSON
+    const promptPath = path.join(tmp, 'brief.md');
+    fs.writeFileSync(promptPath, 'cli stream check', 'utf8');
+    const dispatchScript = path.resolve('skills/agy-dispatch/scripts/dispatch.mjs');
+    const cliEnv = {
+      ...process.env,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}`,
+      Path: `${binDir}${path.delimiter}${process.env.Path || process.env.PATH || ''}`,
+      AGY_DISPATCH_RUN_DIR: runBaseDir
+    };
+
+    const cliRun = spawnSync(
+      process.execPath,
+      [dispatchScript, 'run', '--agent', 'codex', '--cwd', repoDir, '--prompt-file', promptPath],
+      { encoding: 'utf8', env: cliEnv, windowsHide: true }
+    );
+    assert.equal(cliRun.status, 0, `dispatch CLI failed: ${cliRun.stderr}`);
+    const parsedStdout = JSON.parse(cliRun.stdout);
+    assert.equal(parsedStdout.ok, true);
+    assert.ok(parsedStdout.activityLog.length >= 5);
+    assert.match(cliRun.stderr, /\[codex #1 \d\d:\d\d\] ▶️ 启动 codex/);
+    assert.match(cliRun.stderr, /\[codex #1 \d\d:\d\d\] 🔧 执行命令: npm test/);
+
+    // --quiet suppresses live stderr stream
+    const quietRun = spawnSync(
+      process.execPath,
+      [dispatchScript, 'run', '--agent', 'codex', '--cwd', repoDir, '--prompt-file', promptPath, '--quiet'],
+      { encoding: 'utf8', env: cliEnv, windowsHide: true }
+    );
+    assert.equal(quietRun.status, 0, `dispatch CLI --quiet failed: ${quietRun.stderr}`);
+    assert.equal(quietRun.stderr.trim(), '');
+    assert.equal(JSON.parse(quietRun.stdout).ok, true);
+  } finally {
+    if (prevRunDirEnv === undefined) {
+      delete process.env.AGY_DISPATCH_RUN_DIR;
+    } else {
+      process.env.AGY_DISPATCH_RUN_DIR = prevRunDirEnv;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

@@ -422,7 +422,7 @@ export function buildInvocation({
     if (isResume && sessionId) {
       args.push('--resume', sessionId);
     }
-    args.push('--output-format', 'json', ...permFlags);
+    args.push('--output-format', 'stream-json', '--verbose', ...permFlags);
     if (model) args.push('--model', model);
     if (extraArgs.length) args.push(...extraArgs);
     return {
@@ -455,7 +455,7 @@ export function buildInvocation({
     const permFlags = effectivePerm === 'danger-full-access'
       ? ['--dangerously-skip-permissions']
       : ['--mode', 'auto'];
-    const args = ['-p', '--output-format', 'json', '--disable-slash-commands', ...permFlags];
+    const args = ['--output-format', 'stream-json', '--disable-slash-commands', ...permFlags];
     if (isResume && sessionId) {
       args.push('--resume', sessionId);
     }
@@ -464,9 +464,13 @@ export function buildInvocation({
     if (agyEffort) args.push('--effort', agyEffort);
     if (agent) args.push('--agent', agent);
     if (extraArgs.length) args.push(...extraArgs);
+    const agyPrompt = promptText.length <= 16000
+      ? promptText
+      : `Read and execute all instructions in "${promptFile}" and verify your changes.`;
+    args.push('-p', agyPrompt);
     return {
       args,
-      stdinText: promptText,
+      stdinText: null,
       sessionId: sessionId || null,
       usesLastMessageFile: false
     };
@@ -576,21 +580,44 @@ export function parseAdapterOutput({
       }
     }
   } else if (adapter === 'claude' || adapter === 'agy') {
-    let parsed = null;
+    let events = [];
     try {
-      parsed = JSON.parse(raw);
+      const single = JSON.parse(raw);
+      if (single && typeof single === 'object') {
+        events = Array.isArray(single) ? single : [single];
+      }
     } catch {
-      const events = parseJsonLines(raw);
-      parsed = events.length ? events[events.length - 1] : null;
+      events = parseJsonLines(raw);
     }
-    if (parsed && typeof parsed === 'object') {
+    const agyTextChunks = [];
+    for (const ev of events) {
+      if (!ev || typeof ev !== 'object') continue;
       sessionId =
-        parsed.session_id ||
-        parsed.sessionId ||
-        parsed.conversation_id ||
-        parsed.conversationId ||
+        ev.session_id ||
+        ev.sessionId ||
+        ev.conversation_id ||
+        ev.conversationId ||
+        ev.result?.conversation_id ||
+        ev.step_update?.conversation_id ||
         sessionId;
-      lastMessage = (parsed.result || parsed.response || extractTextContent(parsed) || lastMessage).trim();
+      if (typeof ev.result === 'string' && ev.result.trim()) {
+        lastMessage = ev.result.trim();
+      } else if (ev.result && typeof ev.result === 'object' && typeof ev.result.response === 'string' && ev.result.response.trim()) {
+        lastMessage = ev.result.response.trim();
+      } else if (typeof ev.response === 'string' && ev.response.trim()) {
+        lastMessage = ev.response.trim();
+      } else if (ev.event === 'step_update' && ev.step_update?.step_type === 'agent_response' && typeof ev.step_update.text_delta === 'string') {
+        agyTextChunks.push(ev.step_update.text_delta);
+      } else if (ev.type === 'assistant' && ev.message) {
+        const text = extractTextContent(ev.message).trim();
+        if (text) lastMessage = text;
+      } else if (!ev.type && !ev.event) {
+        const text = extractTextContent(ev).trim();
+        if (text) lastMessage = text;
+      }
+    }
+    if (!lastMessage && agyTextChunks.length) {
+      lastMessage = agyTextChunks.join('').trim();
     }
   } else if (adapter === 'opencode') {
     const events = parseJsonLines(raw);
@@ -631,6 +658,258 @@ export function parseAdapterOutput({
   return { sessionId, lastMessage };
 }
 
+export function formatElapsed(ms) {
+  const totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function summarizeInline(text, maxLen = 140) {
+  if (!text) return '';
+  const cleaned = String(text).replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1)}…`;
+}
+
+function summarizeToolInput(input) {
+  if (input === null || input === undefined) return '';
+  if (typeof input === 'string') return summarizeInline(input, 110);
+  if (typeof input !== 'object') return summarizeInline(String(input), 110);
+
+  const priorityKeys = [
+    'command',
+    'cmd',
+    'CommandLine',
+    'file_path',
+    'filePath',
+    'path',
+    'Path',
+    'target',
+    'pattern',
+    'query',
+    'url',
+    'description'
+  ];
+  for (const key of priorityKeys) {
+    if (typeof input[key] === 'string' && input[key].trim()) {
+      return summarizeInline(input[key], 110);
+    }
+  }
+  try {
+    return summarizeInline(JSON.stringify(input), 110);
+  } catch {
+    return '';
+  }
+}
+
+export function extractLiveEvents(adapter, rawLine) {
+  const trimmed = (rawLine || '').trim();
+  if (!trimmed) return [];
+
+  let ev = null;
+  if (trimmed.startsWith('{')) {
+    try {
+      ev = JSON.parse(trimmed);
+    } catch {
+      ev = null;
+    }
+  }
+
+  if (!ev || typeof ev !== 'object') {
+    if (adapter === 'custom') {
+      return [{ kind: 'info', icon: '📝', text: summarizeInline(trimmed, 140) }];
+    }
+    return [];
+  }
+
+  const out = [];
+
+  if (adapter === 'codex') {
+    if (ev.type === 'thread.started') {
+      out.push({ kind: 'start', icon: '🚀', text: `会话已启动${ev.thread_id ? ` (${ev.thread_id})` : ''}` });
+    } else if (ev.type === 'item.started' && ev.item) {
+      const item = ev.item;
+      if (item.type === 'command_execution' && item.command) {
+        out.push({ kind: 'command', icon: '🔧', text: `执行命令: ${summarizeInline(item.command, 120)}` });
+      } else if ((item.type === 'mcp_tool_call' || item.type === 'tool_call') && (item.name || item.tool)) {
+        const hint = summarizeToolInput(item.arguments || item.input);
+        out.push({ kind: 'tool', icon: '🔧', text: `调用工具 ${item.name || item.tool}${hint ? `: ${hint}` : ''}` });
+      }
+    } else if (ev.type === 'item.completed' && ev.item) {
+      const item = ev.item;
+      if (item.type === 'reasoning') {
+        const text = summarizeInline(item.text || extractTextContent(item), 140);
+        if (text) out.push({ kind: 'thinking', icon: '💭', text });
+      } else if (item.type === 'command_execution' && item.command) {
+        const code = typeof item.exit_code === 'number' ? item.exit_code : 0;
+        out.push({
+          kind: code === 0 ? 'command' : 'error',
+          icon: code === 0 ? '✅' : '❌',
+          text: `命令${code === 0 ? '完成' : '失败'} (exit ${code}): ${summarizeInline(item.command, 100)}`
+        });
+      } else if (item.type === 'file_change') {
+        const changes = Array.isArray(item.changes)
+          ? item.changes.map((c) => `${c.kind ? `${c.kind} ` : ''}${c.path || ''}`.trim()).filter(Boolean)
+          : (item.path ? [item.path] : []);
+        out.push({
+          kind: 'file',
+          icon: '✏️',
+          text: `文件变更: ${summarizeInline(changes.join(', ') || '已更新文件', 120)}`
+        });
+      } else if (item.type === 'agent_message') {
+        const text = summarizeInline(item.text || extractTextContent(item), 140);
+        if (text) out.push({ kind: 'message', icon: '💬', text });
+      }
+    } else if (ev.type === 'turn.failed' || ev.type === 'error') {
+      const msg = summarizeInline(ev.message || ev.error?.message || JSON.stringify(ev), 140);
+      if (msg) out.push({ kind: 'error', icon: '❌', text: msg });
+    }
+    return out;
+  }
+
+  if (adapter === 'pi') {
+    if (ev.type === 'agent_start') {
+      out.push({ kind: 'start', icon: '🚀', text: '开始执行任务' });
+    } else if (ev.type === 'tool_execution_start') {
+      const name = ev.toolName || ev.name || 'tool';
+      const hint = summarizeToolInput(ev.args || ev.input);
+      out.push({ kind: 'tool', icon: '🔧', text: `工具 ${name}${hint ? `: ${hint}` : ''}` });
+    } else if (ev.type === 'tool_execution_end' && ev.isError) {
+      const name = ev.toolName || ev.name || 'tool';
+      const msg = summarizeInline(extractTextContent(ev.result || ev.error), 110);
+      out.push({ kind: 'error', icon: '❌', text: `工具失败 ${name}${msg ? `: ${msg}` : ''}` });
+    } else if (ev.type === 'message_end' && ev.message?.role === 'assistant') {
+      const content = ev.message.content;
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block?.type === 'thinking') {
+            const t = summarizeInline(block.thinking || block.text, 140);
+            if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+          } else if (block?.type === 'text') {
+            const t = summarizeInline(block.text, 140);
+            if (t) out.push({ kind: 'message', icon: '💬', text: t });
+          }
+        }
+      } else {
+        const t = summarizeInline(extractTextContent(ev.message), 140);
+        if (t) out.push({ kind: 'message', icon: '💬', text: t });
+      }
+    }
+    return out;
+  }
+
+  if (adapter === 'claude' || adapter === 'agy') {
+    if (ev.event === 'init') {
+      const sid = ev.conversation_id || ev.session_id || '';
+      out.push({ kind: 'start', icon: '🚀', text: `会话已启动${sid ? ` (${sid})` : ''}` });
+      return out;
+    }
+    if (ev.event === 'step_update' && ev.step_update && typeof ev.step_update === 'object') {
+      const step = ev.step_update;
+      const stype = step.step_type || '';
+      const state = String(step.state || '').toUpperCase();
+      if (stype === 'user_input' || stype === 'system_message' || stype === 'agent_response') {
+        return out;
+      }
+      if (stype === 'thinking' || stype === 'reasoning') {
+        const t = summarizeInline(step.text || step.thinking || step.summary, 140);
+        if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+        return out;
+      }
+      const label = step.tool_name || step.name || stype || 'step';
+      const hint = summarizeToolInput(step.tool_input || step.input || step.args || step.command || step.path || step.summary);
+      if (state === 'ERROR' || state === 'FAILED') {
+        const errText = summarizeInline(step.error || step.message || hint, 120);
+        out.push({ kind: 'error', icon: '❌', text: `步骤失败 ${label}${errText ? `: ${errText}` : ''}` });
+      } else if (state === 'ACTIVE' || state === 'RUNNING' || state === 'STARTED' || !state) {
+        out.push({ kind: 'tool', icon: '🔧', text: `工具 ${label}${hint ? `: ${hint}` : ''}` });
+      }
+      return out;
+    }
+    if (ev.event === 'result' && ev.result && typeof ev.result === 'object') {
+      const status = ev.result.status || 'SUCCESS';
+      const resp = summarizeInline(ev.result.response || '', 140);
+      if (status !== 'SUCCESS') {
+        out.push({ kind: 'error', icon: '❌', text: `执行失败 (${status})${resp ? `: ${resp}` : ''}` });
+      } else if (resp) {
+        out.push({ kind: 'message', icon: '💬', text: resp });
+      }
+      return out;
+    }
+
+    if (ev.type === 'system' && ev.subtype === 'init') {
+      const sid = ev.session_id || ev.sessionId || ev.conversation_id || ev.conversationId || '';
+      out.push({ kind: 'start', icon: '🚀', text: `会话已启动${sid ? ` (${sid})` : ''}` });
+    } else if (ev.type === 'assistant' && ev.message) {
+      const content = ev.message.content;
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block?.type === 'thinking') {
+            const t = summarizeInline(block.thinking || block.text, 140);
+            if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+          } else if (block?.type === 'tool_use') {
+            const hint = summarizeToolInput(block.input || block.args);
+            out.push({ kind: 'tool', icon: '🔧', text: `工具 ${block.name || 'tool'}${hint ? `: ${hint}` : ''}` });
+          } else if (block?.type === 'text') {
+            const t = summarizeInline(block.text, 140);
+            if (t) out.push({ kind: 'message', icon: '💬', text: t });
+          }
+        }
+      } else {
+        const t = summarizeInline(extractTextContent(ev.message), 140);
+        if (t) out.push({ kind: 'message', icon: '💬', text: t });
+      }
+    } else if (ev.type === 'tool_use' || ev.type === 'tool_call' || ev.type === 'tool_execution_start') {
+      const name = ev.name || ev.tool_name || ev.toolName || 'tool';
+      const hint = summarizeToolInput(ev.input || ev.args || ev.arguments);
+      out.push({ kind: 'tool', icon: '🔧', text: `工具 ${name}${hint ? `: ${hint}` : ''}` });
+    } else if (ev.type === 'tool_result' && (ev.is_error || ev.isError)) {
+      const msg = summarizeInline(extractTextContent(ev.content || ev.error || ev.result), 120);
+      out.push({ kind: 'error', icon: '❌', text: `工具报错${msg ? `: ${msg}` : ''}` });
+    } else if (ev.type === 'thinking' || ev.type === 'reasoning') {
+      const t = summarizeInline(ev.thinking || ev.text || ev.content, 140);
+      if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+    } else if (ev.type === 'result') {
+      const summary = summarizeInline(ev.result || ev.response || extractTextContent(ev), 140);
+      if (ev.is_error || ev.isError) {
+        out.push({ kind: 'error', icon: '❌', text: `执行失败${summary ? `: ${summary}` : ''}` });
+      } else if (summary) {
+        out.push({ kind: 'message', icon: '💬', text: summary });
+      }
+    }
+    return out;
+  }
+
+  if (adapter === 'opencode') {
+    if (ev.type === 'step_start') {
+      out.push({ kind: 'start', icon: '🚀', text: '开始新步骤' });
+    } else if (ev.type === 'tool_use') {
+      const name = ev.part?.tool || ev.tool || ev.name || 'tool';
+      const hint = summarizeToolInput(ev.part?.state?.input || ev.part?.input || ev.input);
+      out.push({ kind: 'tool', icon: '🔧', text: `工具 ${name}${hint ? `: ${hint}` : ''}` });
+    } else if (ev.type === 'reasoning') {
+      const t = summarizeInline(ev.part?.text || ev.text, 140);
+      if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+    } else if (ev.type === 'text') {
+      const t = summarizeInline(ev.part?.text || ev.text, 140);
+      if (t) out.push({ kind: 'message', icon: '💬', text: t });
+    }
+    return out;
+  }
+
+  // Generic JSON fallback (custom adapters)
+  const genericText = summarizeInline(ev.message || ev.result || ev.response || extractTextContent(ev), 140);
+  if (genericText) {
+    out.push({ kind: 'info', icon: '📝', text: genericText });
+  }
+  return out;
+}
+
+export function formatProgressLine({ agentId, round, elapsedMs, icon, text }) {
+  return `[${agentId} #${round} ${formatElapsed(elapsedMs)}] ${icon} ${text}`;
+}
+
 export function quoteCmdArg(arg) {
   const str = String(arg);
   if (str.length === 0) return '""';
@@ -668,7 +947,11 @@ export function spawnWorkerProcess({
   cwd,
   stdinText = null,
   timeoutMs = 900_000,
-  env = process.env
+  env = process.env,
+  onStdoutLine = null,
+  onStderrLine = null,
+  heartbeatMs = 0,
+  onHeartbeat = null
 }) {
   return new Promise((resolve) => {
     const ext = path.extname(resolvedPath).toLowerCase();
@@ -710,10 +993,54 @@ export function spawnWorkerProcess({
 
     const stdoutChunks = [];
     const stderrChunks = [];
+    let stdoutLineBuf = '';
+    let stderrLineBuf = '';
     let timedOut = false;
+    let lastActivityAt = Date.now();
 
-    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    const flushLines = (buf, cb) => {
+      if (!cb) return '';
+      const parts = buf.split(/\r?\n/);
+      const remainder = parts.pop();
+      for (const line of parts) {
+        cb(line);
+      }
+      return remainder;
+    };
+
+    child.stdout.on('data', (chunk) => {
+      stdoutChunks.push(chunk);
+      lastActivityAt = Date.now();
+      if (onStdoutLine) {
+        stdoutLineBuf += chunk.toString('utf8');
+        stdoutLineBuf = flushLines(stdoutLineBuf, onStdoutLine);
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderrChunks.push(chunk);
+      lastActivityAt = Date.now();
+      if (onStderrLine) {
+        stderrLineBuf += chunk.toString('utf8');
+        stderrLineBuf = flushLines(stderrLineBuf, onStderrLine);
+      }
+    });
+
+    let heartbeatTimer = null;
+    if (heartbeatMs > 0 && onHeartbeat) {
+      heartbeatTimer = setInterval(() => {
+        if (Date.now() - lastActivityAt >= heartbeatMs) {
+          onHeartbeat();
+          lastActivityAt = Date.now();
+        }
+      }, Math.min(heartbeatMs, 5000));
+      heartbeatTimer.unref();
+    }
+
+    const clearTimers = () => {
+      clearTimeout(timer);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -721,7 +1048,7 @@ export function spawnWorkerProcess({
     }, timeoutMs);
 
     child.on('error', (err) => {
-      clearTimeout(timer);
+      clearTimers();
       resolve({
         exitCode: 1,
         timedOut: false,
@@ -731,7 +1058,13 @@ export function spawnWorkerProcess({
     });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      clearTimers();
+      if (onStdoutLine && stdoutLineBuf.trim()) {
+        onStdoutLine(stdoutLineBuf);
+      }
+      if (onStderrLine && stderrLineBuf.trim()) {
+        onStderrLine(stderrLineBuf);
+      }
       resolve({
         exitCode: typeof code === 'number' ? code : (timedOut ? 124 : 1),
         timedOut,
@@ -890,7 +1223,10 @@ export async function runWorker({
   configPath = null,
   homeDir = os.homedir(),
   envPath = process.env.PATH || process.env.Path || '',
-  platform = process.platform
+  platform = process.platform,
+  streamProgress = false,
+  onProgress = null,
+  heartbeatMs = 15000
 }) {
   const resolvedCwd = path.resolve(cwd);
   if (!fs.existsSync(resolvedCwd)) {
@@ -960,9 +1296,11 @@ export async function runWorker({
   const lastMessageFile = path.join(runDir, `round-${round}-last-message.txt`);
   const stdoutLogPath = path.join(runDir, `round-${round}-stdout.log`);
   const stderrLogPath = path.join(runDir, `round-${round}-stderr.log`);
+  const progressLogPath = path.join(runDir, `round-${round}-progress.log`);
   const diffPatchPath = path.join(runDir, `round-${round}-diff.patch`);
 
   fs.writeFileSync(promptFile, promptText, 'utf8');
+  fs.writeFileSync(progressLogPath, '', 'utf8');
 
   const baseline = captureGitBaseline(execCwd);
   const invocation = buildInvocation({
@@ -977,12 +1315,61 @@ export async function runWorker({
   });
 
   const startMs = Date.now();
+  const activityLog = [];
+  const emitProgress = (kind, icon, text, { record = true } = {}) => {
+    const elapsedMs = Date.now() - startMs;
+    const line = formatProgressLine({
+      agentId: agentEntry.id,
+      round,
+      elapsedMs,
+      icon,
+      text
+    });
+    if (record) {
+      activityLog.push({
+        elapsedMs,
+        elapsed: formatElapsed(elapsedMs),
+        kind,
+        text
+      });
+    }
+    try {
+      fs.appendFileSync(progressLogPath, `${line}\n`, 'utf8');
+    } catch {
+      // ignore log append failure
+    }
+    if (streamProgress) {
+      process.stderr.write(`${line}\n`);
+    }
+    if (typeof onProgress === 'function') {
+      onProgress({ elapsedMs, kind, icon, text, line });
+    }
+  };
+
+  emitProgress('start', '▶️', `启动 ${agentEntry.id} (${execCwd})${isResume ? ' [resume]' : ''}`);
+
   const proc = await spawnWorkerProcess({
     resolvedPath: agentEntry.resolvedPath,
     args: invocation.args,
     cwd: execCwd,
     stdinText: invocation.stdinText,
-    timeoutMs: effectiveTimeoutSec * 1000
+    timeoutMs: effectiveTimeoutSec * 1000,
+    onStdoutLine: (line) => {
+      const events = extractLiveEvents(agentEntry.adapter, line);
+      for (const item of events) {
+        emitProgress(item.kind, item.icon, item.text);
+      }
+    },
+    onStderrLine: (line) => {
+      const summary = summarizeInline(line, 160);
+      if (summary) {
+        emitProgress('stderr', '⚠️', summary);
+      }
+    },
+    heartbeatMs: (streamProgress || onProgress) ? heartbeatMs : 0,
+    onHeartbeat: () => {
+      emitProgress('heartbeat', '⏳', '正在思考/执行中...', { record: false });
+    }
   });
   const durationMs = Date.now() - startMs;
 
@@ -1002,6 +1389,14 @@ export async function runWorker({
   }
 
   const gitChanges = collectGitChanges(execCwd, baseline, diffPatchPath);
+
+  emitProgress(
+    proc.exitCode === 0 && !proc.timedOut ? 'done' : 'error',
+    proc.exitCode === 0 && !proc.timedOut ? '🏁' : '❌',
+    proc.timedOut
+      ? `执行超时 (${effectiveTimeoutSec}s)`
+      : `执行结束 (exit ${proc.exitCode}, 修改 ${gitChanges.changedFiles.length} 个文件, 新增 ${gitChanges.newUntrackedFiles.length} 个文件)`
+  );
 
   const nextState = {
     runId,
@@ -1049,12 +1444,15 @@ export async function runWorker({
     newUntrackedFiles: gitChanges.newUntrackedFiles,
     preExistingDirtyFiles: gitChanges.preExistingDirtyFiles,
     diffStat: gitChanges.diffStat,
+    activityTotalSteps: activityLog.length,
+    activityLog: activityLog.slice(-50),
     artifacts: {
       runDir,
       promptFile,
       lastMessageFile,
       stdoutLog: stdoutLogPath,
       stderrLog: stderrLogPath,
+      progressLog: progressLogPath,
       diffFile: gitChanges.diffFile
     }
   };
@@ -1143,7 +1541,7 @@ function parseCliFlags(args) {
       throw new Error(`Unexpected positional argument: ${arg}`);
     }
     const key = arg.slice(2);
-    if (key === 'force' || key === 'help') {
+    if (key === 'force' || key === 'help' || key === 'quiet') {
       flags[key] = true;
     } else {
       if (i + 1 >= args.length) {
@@ -1163,7 +1561,7 @@ async function main() {
       [
         'Usage:',
         '  dispatch.mjs detect [--cwd <dir>] [--config <path>]',
-        '  dispatch.mjs run --agent <id> --cwd <dir> (--prompt-file <path> | --prompt <text>) [--resume-run <runId>] [--isolation workspace|worktree] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>]',
+        '  dispatch.mjs run --agent <id> --cwd <dir> (--prompt-file <path> | --prompt <text>) [--resume-run <runId>] [--isolation workspace|worktree] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>] [--quiet]',
         '  dispatch.mjs diff --run-id <runId>',
         '  dispatch.mjs worktree-apply --run-id <runId> [--force]',
         '  dispatch.mjs worktree-clean --run-id <runId>'
@@ -1206,7 +1604,8 @@ async function main() {
       isolation: flags.isolation || null,
       permissionMode: flags.permission || null,
       timeoutSeconds: flags.timeout ? Number(flags.timeout) : null,
-      configPath: flags.config || null
+      configPath: flags.config || null,
+      streamProgress: !flags.quiet
     });
     console.log(JSON.stringify(result, null, 2));
     return;
