@@ -183,3 +183,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 ```bash
 npm test
 ```
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

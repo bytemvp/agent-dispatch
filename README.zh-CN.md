@@ -180,3 +180,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 ```bash
 npm test
 ```
+
+## 开源协议
+
+MIT — 详见 [LICENSE](./LICENSE)。
