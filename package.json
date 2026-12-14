@@ -1,15 +1,15 @@
 {
-  "name": "agy-dispatch",
-  "version": "0.1.0",
-  "description": "Antigravity skill for planning and reviewing code while dispatching implementation to a user-selected local coding agent.",
+  "name": "agent-dispatch",
+  "version": "0.2.0",
+  "description": "Universal agent skill for planning and reviewing code while dispatching implementation to a user-selected local coding agent.",
   "type": "module",
   "private": true,
   "bin": {
-    "agy-dispatch": "./scripts/install.mjs"
+    "agent-dispatch": "./scripts/install.mjs"
   },
   "files": [
     "scripts/install.mjs",
-    "skills/agy-dispatch"
+    "skills/agent-dispatch"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -18,6 +18,6 @@
     "test": "node --test test/*.test.mjs",
     "install:skill": "node scripts/install.mjs",
     "uninstall:skill": "node scripts/install.mjs --uninstall",
-    "detect": "node skills/agy-dispatch/scripts/dispatch.mjs detect"
+    "detect": "node skills/agent-dispatch/scripts/dispatch.mjs detect"
   }
 }

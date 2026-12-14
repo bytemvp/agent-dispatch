@@ -1,10 +1,10 @@
-# `agy-dispatch` Configuration Schema
+# `agent-dispatch` Configuration Schema
 
 `dispatch.mjs` loads and merges configuration in the following order (later sources override earlier ones):
 
 1. Built-in defaults
-2. Global config: `~/.gemini/config/agy-dispatch.json`
-3. Workspace config: `<workspace>/.agents/agy-dispatch.json`
+2. Global config: `~/.agents/agent-dispatch.json`
+3. Workspace config: `<workspace>/.agents/agent-dispatch.json`
 4. Explicit CLI override: `--config <path>`
 
 ## Full Schema
@@ -65,7 +65,7 @@
 - `hideBuiltins` (`string[]`, default `[]`): Built-in agent IDs (`"pi"`, `"codex"`, `"claude"`, `"opencode"`, `"agy"`) to omit from the selector list.
 
 ### `profiles`
-Map of `<profileId>` -> preset object. Each preset appears flat in the single-step `ask_question` selector whenever its base `adapter` command is installed on `PATH`. Set a profile value to `null` in a workspace config to remove a global profile.
+Map of `<profileId>` -> preset object. Each preset appears flat in the single-step executor selector whenever its base `adapter` command is installed on `PATH`. Set a profile value to `null` in a workspace config to remove a global profile.
 - `adapter` (`"pi" | "codex" | "claude" | "opencode" | "agy"`, required)
 - `label` (`string`, optional): Display label in the selector.
 - `description` (`string`, optional): Helper description.

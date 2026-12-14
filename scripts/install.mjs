@@ -7,28 +7,172 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const SOURCE_SKILL_DIR = path.join(REPO_ROOT, 'skills', 'agy-dispatch');
+export const SKILL_NAME = 'agent-dispatch';
+const SOURCE_SKILL_DIR = path.join(REPO_ROOT, 'skills', SKILL_NAME);
 
-export const DEFAULT_RULE_CONTENT = `---
+export const RULE_START_MARKER = '<!-- agent-dispatch:start -->';
+export const RULE_END_MARKER = '<!-- agent-dispatch:end -->';
+
+export const GENERIC_RULE_TEXT =
+  'For non-trivial code implementation tasks in a workspace (excluding pure Q&A, single-line quick fixes, or when the user explicitly asks you to edit directly), load and follow the `agent-dispatch` skill: design the implementation plan first, detect local coding agents, prompt the user to select an executor, dispatch implementation, and independently review & verify the result.';
+
+export const MANAGED_RULE_BLOCK = `${RULE_START_MARKER}
+## agent-dispatch
+${GENERIC_RULE_TEXT}
+${RULE_END_MARKER}`;
+
+export const ANTIGRAVITY_RULE_CONTENT = `---
 trigger: always_on
 ---
-For non-trivial code implementation tasks in a workspace (excluding pure Q&A, single-line quick fixes, or when the user explicitly asks you to edit directly), load and follow the \`agy-dispatch\` skill: design the plan first, detect local coding agents, prompt the user to select an executor via \`ask_question\`, dispatch implementation, and independently review & verify the result.
+${GENERIC_RULE_TEXT}
 `;
 
-export function getDefaultTargetDir(homeDir = os.homedir()) {
-  return path.join(homeDir, '.gemini', 'config', 'skills', 'agy-dispatch');
-}
+export const CURSOR_RULE_CONTENT = `---
+description: Plan, dispatch implementation to a user-selected local coding agent, and independently review & verify the result.
+alwaysApply: true
+---
+${GENERIC_RULE_TEXT}
+`;
 
-export function getDefaultRulePath(homeDir = os.homedir()) {
-  return path.join(homeDir, '.gemini', 'config', 'rules', 'agy-dispatch.md');
+export const AGENT_TARGETS = [
+  {
+    id: 'agents',
+    label: 'Cross-Agent Standard (~/.agents)',
+    alwaysInclude: true,
+    detect: () => true,
+    globalSkillDir: (homeDir) => path.join(homeDir, '.agents', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.agents', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.agents', 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'claude',
+    label: 'Claude Code (~/.claude)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.claude')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.claude', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.claude', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.claude', 'CLAUDE.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'CLAUDE.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'codex',
+    label: 'Codex CLI (~/.codex)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.codex')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.codex', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.agents', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.codex', 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'antigravity',
+    label: 'Antigravity (~/.gemini/config)',
+    alwaysInclude: false,
+    detect: (homeDir) =>
+      fs.existsSync(path.join(homeDir, '.gemini', 'config')) ||
+      fs.existsSync(path.join(homeDir, '.gemini', 'antigravity')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.gemini', 'config', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.agents', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'file',
+      path: path.join(homeDir, '.gemini', 'config', 'rules', `${SKILL_NAME}.md`),
+      content: ANTIGRAVITY_RULE_CONTENT
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'file',
+      path: path.join(wsDir, '.agents', 'rules', `${SKILL_NAME}.md`),
+      content: ANTIGRAVITY_RULE_CONTENT
+    })
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode (~/.config/opencode)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.config', 'opencode')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.config', 'opencode', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.opencode', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.config', 'opencode', 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'pi',
+    label: 'pi (~/.pi/agent)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.pi')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.pi', 'agent', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.pi', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.pi', 'agent', 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor (~/.cursor)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.cursor')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.cursor', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.cursor', 'skills', SKILL_NAME),
+    globalRule: () => ({
+      kind: 'unsupported',
+      reason: 'Cursor global rules are managed in Cursor Settings UI; use --project --agent cursor for .cursor/rules/agent-dispatch.mdc'
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'file',
+      path: path.join(wsDir, '.cursor', 'rules', `${SKILL_NAME}.mdc`),
+      content: CURSOR_RULE_CONTENT
+    })
+  }
+];
+
+const AGENT_TARGET_MAP = new Map(AGENT_TARGETS.map((t) => [t.id, t]));
+export const VALID_AGENT_IDS = AGENT_TARGETS.map((t) => t.id);
+
+export function getDefaultTargetDir(homeDir = os.homedir()) {
+  return AGENT_TARGET_MAP.get('agents').globalSkillDir(homeDir);
 }
 
 export function getWorkspaceTargetDir(workspaceDir = process.cwd()) {
-  return path.join(path.resolve(workspaceDir), '.agents', 'skills', 'agy-dispatch');
-}
-
-export function getWorkspaceRulePath(workspaceDir = process.cwd()) {
-  return path.join(path.resolve(workspaceDir), '.agents', 'rules', 'agy-dispatch.md');
+  return AGENT_TARGET_MAP.get('agents').projectSkillDir(path.resolve(workspaceDir));
 }
 
 export function isEphemeralSourceDir(sourceDir = SOURCE_SKILL_DIR) {
@@ -40,10 +184,196 @@ function samePath(a, b) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+function pathKey(p) {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function pathExistsOrSymlink(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasRuleInstalled(ruleSpec) {
+  if (!ruleSpec || ruleSpec.kind === 'unsupported' || !ruleSpec.path) return false;
+  if (!fs.existsSync(ruleSpec.path)) return false;
+  if (ruleSpec.kind === 'file') return true;
+  try {
+    const text = fs.readFileSync(ruleSpec.path, 'utf8');
+    return text.includes(RULE_START_MARKER) && text.includes(RULE_END_MARKER);
+  } catch {
+    return false;
+  }
+}
+
+export function detectHostAgents(homeDir = os.homedir()) {
+  return AGENT_TARGETS.filter((t) => t.alwaysInclude || t.detect(homeDir)).map((t) => t.id);
+}
+
+function parseAgentList(rawList) {
+  const tokens = [];
+  for (const item of rawList) {
+    for (const part of String(item).split(',')) {
+      const id = part.trim().toLowerCase();
+      if (id) tokens.push(id);
+    }
+  }
+  if (tokens.includes('all')) {
+    return [...VALID_AGENT_IDS];
+  }
+  const unique = [];
+  for (const id of tokens) {
+    if (!AGENT_TARGET_MAP.has(id)) {
+      throw new Error(`Unknown agent target "${id}". Valid values: all, ${VALID_AGENT_IDS.join(', ')}`);
+    }
+    if (!unique.includes(id)) unique.push(id);
+  }
+  return unique;
+}
+
+export function resolveInstallPlan(opts, { homeDir = os.homedir() } = {}) {
+  if (opts.target) {
+    return {
+      scope: 'custom',
+      selectedAgents: ['custom'],
+      skillTargets: [{ id: 'custom', agents: ['custom'], targetDir: opts.target }],
+      ruleTargets: [
+        {
+          id: 'custom',
+          agents: ['custom'],
+          kind: 'block',
+          rulePath: path.join(homeDir, '.agents', 'AGENTS.md'),
+          content: MANAGED_RULE_BLOCK
+        }
+      ]
+    };
+  }
+
+  const scope = opts.workspace ? 'workspace' : 'global';
+
+  // Auto-discovery during uninstall keeps skillTargets and ruleTargets independent so
+  // shared rule files (e.g., workspace AGENTS.md) never pull in unrelated skill directories.
+  if (opts.uninstall && opts.agents.length === 0) {
+    const skillByPath = new Map();
+    const ruleByPath = new Map();
+    const selectedSet = new Set();
+
+    for (const def of AGENT_TARGETS) {
+      const skillDir = scope === 'workspace' ? def.projectSkillDir(opts.workspace) : def.globalSkillDir(homeDir);
+      if (pathExistsOrSymlink(skillDir)) {
+        selectedSet.add(def.id);
+        const sKey = pathKey(skillDir);
+        if (!skillByPath.has(sKey)) {
+          skillByPath.set(sKey, { id: def.id, agents: [def.id], targetDir: skillDir });
+        } else {
+          skillByPath.get(sKey).agents.push(def.id);
+        }
+      }
+
+      if (opts.withRule || opts.removeRule) {
+        const ruleSpec = scope === 'workspace' ? def.projectRule(opts.workspace) : def.globalRule(homeDir);
+        if (hasRuleInstalled(ruleSpec)) {
+          selectedSet.add(def.id);
+          const rKey = pathKey(ruleSpec.path);
+          if (!ruleByPath.has(rKey)) {
+            ruleByPath.set(rKey, {
+              id: def.id,
+              agents: [def.id],
+              kind: ruleSpec.kind,
+              rulePath: ruleSpec.path,
+              content: ruleSpec.content
+            });
+          } else {
+            ruleByPath.get(rKey).agents.push(def.id);
+          }
+        }
+      }
+    }
+
+    const defaultDef = AGENT_TARGET_MAP.get('agents');
+    if (skillByPath.size === 0) {
+      const defaultSkillDir = scope === 'workspace' ? defaultDef.projectSkillDir(opts.workspace) : defaultDef.globalSkillDir(homeDir);
+      skillByPath.set(pathKey(defaultSkillDir), { id: 'agents', agents: ['agents'], targetDir: defaultSkillDir });
+    }
+    if ((opts.withRule || opts.removeRule) && ruleByPath.size === 0) {
+      const defaultRule = scope === 'workspace' ? defaultDef.projectRule(opts.workspace) : defaultDef.globalRule(homeDir);
+      ruleByPath.set(pathKey(defaultRule.path), {
+        id: 'agents',
+        agents: ['agents'],
+        kind: defaultRule.kind,
+        rulePath: defaultRule.path,
+        content: defaultRule.content
+      });
+    }
+
+    return {
+      scope,
+      selectedAgents: selectedSet.size > 0 ? Array.from(selectedSet) : ['agents'],
+      skillTargets: Array.from(skillByPath.values()),
+      ruleTargets: Array.from(ruleByPath.values())
+    };
+  }
+
+  let selectedIds;
+  if (opts.agents.length > 0) {
+    selectedIds = parseAgentList(opts.agents);
+  } else if (scope === 'workspace') {
+    selectedIds = ['agents'];
+  } else {
+    selectedIds = detectHostAgents(homeDir);
+  }
+
+  // Deduplicate skill directories (e.g., project-level codex/antigravity share .agents/skills/agent-dispatch)
+  const skillByPath = new Map();
+  const ruleByPath = new Map();
+  const unsupportedRules = [];
+
+  for (const id of selectedIds) {
+    const def = AGENT_TARGET_MAP.get(id);
+    const skillDir = scope === 'workspace' ? def.projectSkillDir(opts.workspace) : def.globalSkillDir(homeDir);
+    const sKey = pathKey(skillDir);
+    if (!skillByPath.has(sKey)) {
+      skillByPath.set(sKey, { id, agents: [id], targetDir: skillDir });
+    } else {
+      skillByPath.get(sKey).agents.push(id);
+    }
+
+    const ruleSpec = scope === 'workspace' ? def.projectRule(opts.workspace) : def.globalRule(homeDir);
+    if (ruleSpec.kind === 'unsupported') {
+      unsupportedRules.push({ id, agents: [id], kind: 'unsupported', reason: ruleSpec.reason });
+    } else {
+      const rKey = pathKey(ruleSpec.path);
+      if (!ruleByPath.has(rKey)) {
+        ruleByPath.set(rKey, {
+          id,
+          agents: [id],
+          kind: ruleSpec.kind,
+          rulePath: ruleSpec.path,
+          content: ruleSpec.content
+        });
+      } else {
+        ruleByPath.get(rKey).agents.push(id);
+      }
+    }
+  }
+
+  return {
+    scope,
+    selectedAgents: selectedIds,
+    skillTargets: Array.from(skillByPath.values()),
+    ruleTargets: [...Array.from(ruleByPath.values()), ...unsupportedRules]
+  };
+}
+
 export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } = {}) {
   const opts = {
     target: null,
     workspace: null,
+    agents: [],
     uninstall: false,
     copy: undefined,
     link: false,
@@ -51,6 +381,7 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
     withRule: false,
     removeRule: false,
     detect: true,
+    listAgents: false,
     help: false
   };
 
@@ -71,6 +402,14 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
       opts.removeRule = true;
     } else if (arg === '--no-detect') {
       opts.detect = false;
+    } else if (arg === '--list-agents') {
+      opts.listAgents = true;
+    } else if (arg === '--agent' || arg === '--agents') {
+      if (!argv[i + 1] || argv[i + 1].startsWith('-')) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      opts.agents.push(argv[i + 1]);
+      i += 1;
     } else if (arg === '--workspace' || arg === '--project') {
       const next = argv[i + 1];
       if (next && !next.startsWith('-')) {
@@ -95,30 +434,21 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
   if (opts.target && opts.workspace) {
     throw new Error('Cannot specify both --target and --workspace');
   }
+  if (opts.target && opts.agents.length > 0) {
+    throw new Error('Cannot specify both --target and --agent');
+  }
 
-  const scope = opts.workspace ? 'workspace' : (opts.target ? 'custom' : 'global');
-  const resolvedTarget = opts.target
-    || (opts.workspace ? getWorkspaceTargetDir(opts.workspace) : getDefaultTargetDir(homeDir));
-  const resolvedRulePath = opts.workspace
-    ? getWorkspaceRulePath(opts.workspace)
-    : getDefaultRulePath(homeDir);
+  const plan = resolveInstallPlan(opts, { homeDir });
 
   return {
     ...opts,
-    scope,
-    target: resolvedTarget,
-    rulePath: resolvedRulePath,
+    scope: plan.scope,
+    selectedAgents: plan.selectedAgents,
+    skillTargets: plan.skillTargets,
+    ruleTargets: plan.ruleTargets,
+    target: plan.skillTargets[0]?.targetDir || null,
     detectCwd: opts.workspace || path.resolve(cwd)
   };
-}
-
-function pathExistsOrSymlink(targetPath) {
-  try {
-    fs.lstatSync(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function isLinkToSource(targetPath, sourcePath) {
@@ -147,7 +477,6 @@ function removeExisting(targetPath) {
   const stat = fs.lstatSync(targetPath);
   if (stat.isSymbolicLink()) {
     if (process.platform === 'win32') {
-      // Directory junctions on Windows are removed via rmSync
       fs.rmSync(targetPath, { recursive: true, force: true });
     } else {
       fs.unlinkSync(targetPath);
@@ -229,33 +558,117 @@ export function installSkill({
   }
 }
 
-export function installRule({ rulePath = getDefaultRulePath() } = {}) {
-  fs.mkdirSync(path.dirname(rulePath), { recursive: true });
-  const existed = fs.existsSync(rulePath);
-  if (existed) {
-    const current = fs.readFileSync(rulePath, 'utf8');
-    if (current === DEFAULT_RULE_CONTENT) {
-      return { action: 'already-configured', rulePath };
-    }
-  }
-  fs.writeFileSync(rulePath, DEFAULT_RULE_CONTENT, 'utf8');
-  return { action: existed ? 'updated' : 'installed', rulePath };
-}
-
-export function uninstallRule({ rulePath = getDefaultRulePath() } = {}) {
-  if (!pathExistsOrSymlink(rulePath)) {
-    return { action: 'not-installed', rulePath };
-  }
-  fs.rmSync(rulePath, { force: true });
-  return { action: 'uninstalled', rulePath };
-}
-
 export function uninstallSkill({ targetDir = getDefaultTargetDir() } = {}) {
   if (!pathExistsOrSymlink(targetDir)) {
     return { action: 'not-installed', targetDir };
   }
   removeExisting(targetDir);
   return { action: 'uninstalled', targetDir };
+}
+
+const MANAGED_BLOCK_RE = /<!-- agent-dispatch:start -->[\s\S]*?<!-- agent-dispatch:end -->/m;
+
+export function installRule({
+  rulePath,
+  kind = 'block',
+  content = kind === 'file' ? ANTIGRAVITY_RULE_CONTENT : MANAGED_RULE_BLOCK,
+  reason = null
+} = {}) {
+  if (kind === 'unsupported') {
+    return { action: 'skipped', kind, reason };
+  }
+  if (!rulePath) {
+    throw new Error('Missing rulePath');
+  }
+
+  fs.mkdirSync(path.dirname(rulePath), { recursive: true });
+
+  if (kind === 'file') {
+    const existed = fs.existsSync(rulePath);
+    if (existed) {
+      const current = fs.readFileSync(rulePath, 'utf8');
+      if (current === content) {
+        return { action: 'already-configured', kind, rulePath };
+      }
+    }
+    fs.writeFileSync(rulePath, content, 'utf8');
+    return { action: existed ? 'updated' : 'installed', kind, rulePath };
+  }
+
+  // Shared file mode: idempotently manage fenced block without clobbering user instructions
+  const existed = fs.existsSync(rulePath);
+  if (!existed) {
+    fs.writeFileSync(rulePath, `${content}\n`, 'utf8');
+    return { action: 'installed', kind, rulePath };
+  }
+
+  const current = fs.readFileSync(rulePath, 'utf8');
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  const normalizedBlock = content.replace(/\r?\n/g, eol);
+  const match = MANAGED_BLOCK_RE.exec(current);
+
+  if (match) {
+    if (match[0] === normalizedBlock) {
+      return { action: 'already-configured', kind, rulePath };
+    }
+    const updated =
+      current.slice(0, match.index) +
+      normalizedBlock +
+      current.slice(match.index + match[0].length);
+    fs.writeFileSync(rulePath, updated, 'utf8');
+    return { action: 'updated', kind, rulePath };
+  }
+
+  const trimmed = current.trim();
+  if (!trimmed) {
+    fs.writeFileSync(rulePath, `${normalizedBlock}${eol}`, 'utf8');
+    return { action: 'installed', kind, rulePath };
+  }
+
+  const sep = current.endsWith(`${eol}${eol}`) ? '' : current.endsWith(eol) ? eol : `${eol}${eol}`;
+  fs.writeFileSync(rulePath, `${current}${sep}${normalizedBlock}${eol}`, 'utf8');
+  return { action: 'installed', kind, rulePath };
+}
+
+export function uninstallRule({ rulePath, kind = 'block', reason = null } = {}) {
+  if (kind === 'unsupported') {
+    return { action: 'skipped', kind, reason };
+  }
+  if (!rulePath || !pathExistsOrSymlink(rulePath)) {
+    return { action: 'not-installed', kind, rulePath };
+  }
+
+  if (kind === 'file') {
+    fs.rmSync(rulePath, { force: true });
+    return { action: 'uninstalled', kind, rulePath, fileRemoved: true };
+  }
+
+  const current = fs.readFileSync(rulePath, 'utf8');
+  const match = MANAGED_BLOCK_RE.exec(current);
+  if (!match) {
+    return { action: 'not-installed', kind, rulePath };
+  }
+
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  const before = current.slice(0, match.index).replace(/[ \t]*(\r?\n)+$/, '');
+  const after = current.slice(match.index + match[0].length).replace(/^(\r?\n)+/, '');
+
+  if (!before && !after) {
+    fs.rmSync(rulePath, { force: true });
+    return { action: 'uninstalled', kind, rulePath, fileRemoved: true };
+  }
+
+  let next;
+  if (before && after) {
+    next = `${before}${eol}${eol}${after}`;
+  } else if (before) {
+    next = `${before}${eol}`;
+  } else {
+    next = after;
+  }
+
+  fs.writeFileSync(rulePath, next, 'utf8');
+  return { action: 'uninstalled', kind, rulePath, fileRemoved: false };
 }
 
 async function runPostInstallDetect({ targetDir, cwd }) {
@@ -277,19 +690,24 @@ async function runPostInstallDetect({ targetDir, cwd }) {
 
 function printHelp() {
   console.log(`Usage:
-  npx -y --allow-git=all github:bytemvp/agy-dispatch [options]
+  npx -y --allow-git=all github:bytemvp/agent-dispatch [options]
+  npx skills add bytemvp/agent-dispatch
   node scripts/install.mjs [options]
 
 Options:
-  --project [dir]    Install into <dir>/.agents/skills/agy-dispatch (default: cwd; alias: --workspace)
-  --target <dir>     Install into a custom directory
-  --with-rule        Also install always_on rule (global or workspace)
-  --remove-rule      Remove the installed always_on rule
-  --copy             Copy skill files into target directory (default; required for Antigravity skill discovery on Windows)
+  --agent <list|all> Target specific host agent(s), comma-separated or repeated:
+                     ${VALID_AGENT_IDS.join(', ')}, or all
+                     (default in global mode: agents + auto-detected installed agents)
+  --list-agents      List supported host agent targets and whether they are detected locally
+  --project [dir]    Install into project directory (default: <cwd>/.agents/skills/agent-dispatch; alias: --workspace)
+  --target <dir>     Install into a custom directory (cannot combine with --project or --agent)
+  --with-rule        Also configure always-on trigger rule (standalone rule file or managed block in AGENTS.md / CLAUDE.md)
+  --remove-rule      Remove the configured always-on trigger rule without touching user content
+  --copy             Copy skill files into target directory (default; best cross-platform compatibility)
   --link             Use symlink/junction mode instead of copying
-  --force            Overwrite existing target directory
-  --no-detect        Skip post-install local coding agent detection
-  --uninstall        Uninstall the skill (combine with --with-rule/--remove-rule to also remove rule)
+  --force            Overwrite existing non-skill target directory
+  --no-detect        Skip post-install local worker CLI detection
+  --uninstall        Uninstall the skill (combine with --with-rule/--remove-rule to also remove rules)
   -h, --help         Show this help message`);
 }
 
@@ -300,34 +718,74 @@ async function main() {
     return;
   }
 
-  if (opts.uninstall) {
-    const result = uninstallSkill({ targetDir: opts.target });
-    let rule = null;
-    if (opts.withRule || opts.removeRule) {
-      rule = uninstallRule({ rulePath: opts.rulePath });
-    }
-    console.log(JSON.stringify({ ok: true, scope: opts.scope, ...result, ...(rule ? { rule } : {}) }, null, 2));
+  if (opts.listAgents) {
+    const homeDir = os.homedir();
+    const list = AGENT_TARGETS.map((t) => ({
+      id: t.id,
+      label: t.label,
+      detected: t.alwaysInclude || t.detect(homeDir),
+      globalSkillDir: t.globalSkillDir(homeDir),
+      globalRule: t.globalRule(homeDir).path || null
+    }));
+    console.log(JSON.stringify({ ok: true, agents: list }, null, 2));
     return;
   }
 
-  const result = installSkill({
-    sourceDir: SOURCE_SKILL_DIR,
-    targetDir: opts.target,
-    copy: opts.copy,
-    force: opts.force
-  });
+  if (opts.uninstall) {
+    const targets = opts.skillTargets.map((entry) => ({
+      agents: entry.agents,
+      ...uninstallSkill({ targetDir: entry.targetDir })
+    }));
+    let rules = null;
+    if (opts.withRule || opts.removeRule) {
+      rules = opts.ruleTargets.map((r) => ({
+        agents: r.agents,
+        ...uninstallRule({ rulePath: r.rulePath, kind: r.kind, reason: r.reason })
+      }));
+    }
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          scope: opts.scope,
+          selectedAgents: opts.selectedAgents,
+          targets,
+          ...(rules ? { rules } : {})
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
 
-  let rule = null;
+  const targets = opts.skillTargets.map((entry) => ({
+    agents: entry.agents,
+    ...installSkill({
+      sourceDir: SOURCE_SKILL_DIR,
+      targetDir: entry.targetDir,
+      copy: opts.copy,
+      force: opts.force
+    })
+  }));
+
+  let rules = null;
   if (opts.withRule) {
-    rule = installRule({ rulePath: opts.rulePath });
+    rules = opts.ruleTargets.map((r) => ({
+      agents: r.agents,
+      ...installRule({ rulePath: r.rulePath, kind: r.kind, content: r.content, reason: r.reason })
+    }));
   } else if (opts.removeRule) {
-    rule = uninstallRule({ rulePath: opts.rulePath });
+    rules = opts.ruleTargets.map((r) => ({
+      agents: r.agents,
+      ...uninstallRule({ rulePath: r.rulePath, kind: r.kind, reason: r.reason })
+    }));
   }
 
   let detected = null;
-  if (opts.detect) {
+  if (opts.detect && targets.length > 0) {
     try {
-      detected = await runPostInstallDetect({ targetDir: result.targetDir, cwd: opts.detectCwd });
+      detected = await runPostInstallDetect({ targetDir: targets[0].targetDir, cwd: opts.detectCwd });
     } catch (err) {
       detected = { error: err.message };
     }
@@ -338,8 +796,9 @@ async function main() {
       {
         ok: true,
         scope: opts.scope,
-        ...result,
-        ...(rule ? { rule } : {}),
+        selectedAgents: opts.selectedAgents,
+        targets,
+        ...(rules ? { rules } : {}),
         ...(detected ? { detected } : {})
       },
       null,

@@ -171,8 +171,8 @@ export function loadConfig({
   configPath = null,
   homeDir = os.homedir()
 } = {}) {
-  const globalPath = path.join(homeDir, '.gemini', 'config', 'agy-dispatch.json');
-  const workspacePath = cwd ? path.join(path.resolve(cwd), '.agents', 'agy-dispatch.json') : null;
+  const globalPath = path.join(homeDir, '.agents', 'agent-dispatch.json');
+  const workspacePath = cwd ? path.join(path.resolve(cwd), '.agents', 'agent-dispatch.json') : null;
   const explicitPath = configPath ? path.resolve(configPath) : null;
 
   const globalCfg = readJsonIfExists(globalPath);
@@ -190,10 +190,10 @@ export function loadConfig({
 }
 
 export function getRunsBaseDir() {
-  if (process.env.AGY_DISPATCH_RUN_DIR) {
-    return path.resolve(process.env.AGY_DISPATCH_RUN_DIR);
+  if (process.env.AGENT_DISPATCH_RUN_DIR) {
+    return path.resolve(process.env.AGENT_DISPATCH_RUN_DIR);
   }
-  return path.join(os.tmpdir(), 'agy-dispatch', 'runs');
+  return path.join(os.tmpdir(), 'agent-dispatch', 'runs');
 }
 
 function runGit(args, cwd) {
