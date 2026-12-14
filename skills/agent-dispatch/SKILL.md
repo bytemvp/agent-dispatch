@@ -2,100 +2,144 @@
 name: agent-dispatch
 description: >-
   Use when the user asks the current AI coding agent to design the implementation
-  plan and review/verify the code while delegating actual coding to a user-selected
-  local coding agent CLI (such as pi, codex, claude, opencode, agy, or custom CLI
-  profiles). Triggers on requests like "出方案并让本地 agent 实施", "弹出选择框选本地
-  coding agent", "plan and delegate implementation", or invoking agent-dispatch
-  explicitly.
+  plan and review/verify the code while delegating actual coding to one or more
+  user-selected local coding agent CLIs (such as pi, codex, claude, opencode,
+  agy, or custom CLI profiles) in single-task or parallel multi-subtask mode.
+  Triggers on requests like "出方案并让本地 agent 实施", "弹出选择框选本地 coding
+  agent", "拆分并行委派多个 agent", "plan and delegate implementation", or
+  invoking agent-dispatch explicitly.
 ---
 
-# agent-dispatch: Plan + Dispatch + Review
+# agent-dispatch: Plan + Dispatch (Single or Parallel) + Review
 
-The **current host agent** acts as **Architect & Code Reviewer**; a user-selected local coding CLI executes the implementation.
+The **current host agent** acts as **Architect & Code Reviewer**; one or more user-selected local coding CLIs execute the implementation.
 
 Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for example, `.agents/skills/agent-dispatch` in the workspace or `~/.agents/skills/agent-dispatch` / your agent's global skills directory), so `<runner>` is `node "<skill-dir>/scripts/dispatch.mjs"`.
 
-## Phase 1: Research & Plan
+## Phase 1: Research, Plan & Scope Decomposition
 
 1. Inspect the relevant codebase files and understand existing patterns, build/test commands, and constraints.
 2. If critical requirements are ambiguous, clarify them with the user before finalizing the plan.
-3. Produce a concise, concrete implementation plan containing:
+3. Decide whether the work fits **Single-Task Mode** or **Parallel Multi-Subtask Mode**:
+   - Use **Single-Task Mode** when the change is cohesive, tightly coupled, or touches only a small set of overlapping files.
+   - Use **Parallel Multi-Subtask Mode** when the task is large and naturally splits into 2+ substantial, separable subtasks with **clear, non-overlapping file ownership** (for example: backend API + frontend UI + test suite, or multiple independent modules).
+   - If subtasks have ordering dependencies (e.g., shared types/schema first, then parallel feature modules), organize them into sequential **Waves** (Wave 1 → review & apply → Wave 2). Newly created worktrees automatically inherit uncommitted changes from the main workspace, so Wave 2 can build directly on Wave 1 without creating temporary Git commits.
+4. Produce a concise, concrete implementation plan containing:
    - Goal and scope
-   - Exact files to create/modify and planned changes
+   - Exact files to create/modify and planned changes (for Parallel Mode: table of subtasks with `taskId`, goal, owned files, and Wave number if multi-wave)
    - Verification commands (tests, typecheck, lint, build) and acceptance criteria
-4. **Do NOT edit project source files yet.**
+5. **Do NOT edit project source files yet.**
 
-## Phase 2: Detect & Select Local Agent
+## Phase 2: Detect & Select Local Agent(s)
 
 1. Run detection against the target workspace using your terminal/command tool:
    ```bash
    node "<skill-dir>/scripts/dispatch.mjs" detect --cwd "<workspace>"
    ```
 2. Parse the JSON output (`agents`, `defaults`, `isGitRepo`).
-3. Present the concise plan to the user **and prompt the user to choose an executor** in the same turn (single-select):
+3. Present the concise plan to the user **and prompt the user to choose executor(s)** in the same turn:
    - **Host progressive enhancement**: If your host provides a native interactive picker/question tool (such as `ask_question` or `AskUserQuestion`), call it directly. Otherwise, display a clear numbered option list in chat and wait for the user's reply.
-   - List every item in `agents` (built-ins, configured `profiles`, and `customAgents`). Format each option clearly, e.g. `"pi — pi coding assistant (id: pi)"` or `"codex-high — Codex High Reasoning (id: codex-high)"`. Prefix the first/best-fit available option with `(Recommended)`.
-   - Append two fallback options:
-     - `"由当前 Agent 直接实施（不委派外部 agent）"`
-     - `"调整方案 / 暂不执行"`
-4. Branch based on the user's answer:
-   - If **"调整方案 / 暂不执行"**: stop and ask what to adjust in the plan.
-   - If **"由当前 Agent 直接实施（不委派外部 agent）"**: implement the plan directly with your own tools, then verify and report.
-   - Otherwise: map the chosen option back to its `id` and proceed to Phase 3.
+
+### Path A: Single-Task Selection
+- Present a single-select question listing every item in `agents` (built-ins, configured `profiles`, and `customAgents`), e.g. `"pi — pi coding assistant (id: pi)"` or `"codex-high — Codex High Reasoning (id: codex-high)"`. Prefix the best-fit available option with `(Recommended)`.
+- Append two fallback options:
+  - `"由当前 Agent 直接实施（不委派外部 agent）"`
+  - `"调整方案 / 暂不执行"`
+
+### Path B: Parallel Multi-Subtask Selection (Recommended Assignment + One-Click Switch)
+- In the plan presented above the prompt, propose a concrete recommended agent assignment across the detected `agents` (either heterogeneous by strengths, e.g. `backend→codex, frontend→claude, tests→pi`, or multiple instances of the same strong agent, e.g. `t1→codex, t2→codex, t3→codex`).
+- Prompt with **one** primary single-select question:
+  1. `"(Recommended) 按推荐分配并行执行（例如 t1→<a1>, t2→<a2>, ...）"`
+  2. `"全部子任务统一用同一个 Agent 多开并行（下一步选定 Agent）"`
+  3. `"手动为每个子任务单独指定 Agent（支持混搭或多开）"`
+  4. `"不拆分，合并为单个任务执行"`
+  5. `"由当前 Agent 直接实施（不委派外部 agent）"`
+  6. `"调整方案 / 暂不执行"`
+- Follow-up based on choice:
+  - If **#1**: proceed directly to Phase 3 (Parallel Batch).
+  - If **#2**: ask one single-select question listing available `agents` to pick the shared agent for all parallel subtasks.
+  - If **#3**: ask a single multi-question picker (one question per subtask listing available `agents`, or a single concise mapping prompt in text hosts like `t1:codex t2:claude t3:codex`) so the user assigns every subtask in one turn.
+  - If **#4**: fall back to **Path A** (Single-Task Selection).
+  - If **#5**: implement directly with your own tools, then verify and report.
+  - If **#6**: stop and ask what to adjust in the plan.
 
 ## Phase 3: Dispatch Implementation (with Live Progress Visibility)
 
-1. Write a self-contained implementation brief markdown file in a scratch/temp directory (never inside the target repo unless requested):
-   - Include: goal, workspace path, exact files/symbols to edit, step-by-step plan, constraints/edge cases, and the exact verification commands the worker should run before finishing.
-2. Launch the selected worker via your terminal/command tool:
+### Mode A: Single Task (`dispatch.mjs run`)
+1. Write a self-contained implementation brief markdown file in a scratch/temp directory (never inside the target repo unless requested), including goal, workspace path, exact files/symbols, step-by-step plan, edge cases, and verification commands.
+2. Launch the selected worker:
    ```bash
    node "<skill-dir>/scripts/dispatch.mjs" run \
      --agent "<selected-id>" \
      --cwd "<workspace>" \
      --prompt-file "<brief-path>"
    ```
-   - `dispatch.mjs run` streams live formatted progress lines (`[<agent> #<round> mm:ss] 💭/🔧/✏️/💬 ...`) to **`stderr`** by default while keeping **`stdout`** clean JSON.
-   - Optional overrides (only if user requested or plan requires): `--isolation worktree` (git repos only) or `--permission danger-full-access`.
-3. **Live Progress Relay (progressive enhancement for long runs)**:
-   - If your host supports live status indicators or async command notifications (for example `update_focus`, `NotificationTimeoutSeconds: 25`, and `manage_task(Action: "status")`), set the initial status to `"Dispatching <selected-id> to implement changes"` and, whenever a periodic notification fires, inspect the latest `[<agent> #<round> ...]` lines from `stderr` once, update status, and output a brief 1–2 line progress update to the user (never busy-poll in a loop).
-   - If your host runs shell commands synchronously without background notifications, simply let the command run to completion (users still see live `stderr` streaming in the terminal/tool pane).
-4. Once the worker finishes, parse the `stdout` JSON output (`ok`, `runId`, `round`, `sessionId`, `execCwd`, `changedFiles`, `newUntrackedFiles`, `activityLog`, `activityTotalSteps`, `artifacts.progressLog`, `artifacts.diffFile`, `lastMessage`, `stderrPreview`).
+   - Optional overrides (if requested or required): `--isolation worktree` or `--permission danger-full-access`.
+
+### Mode B: Parallel Batch (`dispatch.mjs run-batch`)
+1. Write one self-contained brief markdown file per subtask in a scratch/temp directory. Each brief **must explicitly state the subtask's owned files and forbid editing files owned by sibling subtasks** to prevent merge overlaps.
+2. Write a JSON manifest file in the scratch/temp directory:
+   ```json
+   {
+     "cwd": "<workspace>",
+     "concurrency": 3,
+     "isolation": "worktree",
+     "tasks": [
+       { "id": "backend", "agent": "codex", "promptFile": "./backend-brief.md" },
+       { "id": "frontend", "agent": "claude", "promptFile": "./frontend-brief.md" },
+       { "id": "tests", "agent": "codex", "promptFile": "./tests-brief.md" }
+     ]
+   }
+   ```
+   - Supports **different agents** and **multiple instances of the same agent** (differentiated by unique `id`).
+   - In Git repos, `run-batch` defaults to `isolation: "worktree"`, giving every subtask its own detached worktree seeded with any current uncommitted workspace changes. Non-Git directories automatically fall back to `workspace` mode.
+3. Launch the parallel batch with a single command:
+   ```bash
+   node "<skill-dir>/scripts/dispatch.mjs" run-batch --manifest "<manifest-path>"
+   ```
+   - `run-batch` streams live tagged progress lines (`[<taskId>/<agent> #<round> mm:ss] ...` and `[batch mm:ss] ✅/❌ ...`) to **`stderr`** while keeping **`stdout`** clean JSON.
+
+### Live Progress Relay (Progressive Enhancement for Long Runs)
+- If your host supports live status indicators or async command notifications (for example `update_focus`, `NotificationTimeoutSeconds: 25`, and `manage_task(Action: "status")`), set the initial status to `"Dispatching <agent or batch>"` and, whenever a periodic notification fires, inspect the latest `stderr` lines once, update status, and output a brief 1–2 line progress summary to the user (never busy-poll in a loop).
+- If your host runs shell commands synchronously without background notifications, simply let the command run to completion.
 
 ## Phase 4: Independent Code Review & Verification
 
-**Never rely solely on the worker's self-report.** Even when `ok: true`, always verify independently:
+**Never rely solely on any worker's self-report.** Even when `ok: true`, always verify independently:
 
-1. Review `activityLog` (or `artifacts.progressLog`) to see the exact operations the worker performed, then inspect `changedFiles`, `newUntrackedFiles`, and `preExistingDirtyFiles` (if `isolation` is `worktree`, inspect files under `execCwd`).
-2. Read `artifacts.diffFile` and open modified/new files directly to review correctness, edge cases, style, security, and adherence to the plan.
-3. Run the planned verification commands (tests, typecheck, build) yourself in `execCwd` and observe actual exit codes and output.
+1. **Single task**: inspect `activityLog` / `artifacts.progressLog`, `changedFiles`, `newUntrackedFiles`, `artifacts.diffFile`, modified files under `execCwd`, and run planned verification commands in `execCwd`.
+2. **Parallel batch**:
+   - Inspect `summary`, `overlappingFiles`, and each entry in `tasks` (`ok`, `taskId`, `agentId`, `runId`, `execCwd`, `changedFiles`, `newUntrackedFiles`, `artifacts.diffFile`, `activityLog`).
+   - Review every subtask's `artifacts.diffFile` and modified files in its `execCwd` (worktree) and run targeted unit checks per subtask as appropriate.
+   - Note: full cross-module integration tests should be run in `<workspace>` right after `batch-apply` in Phase 6 (before `batch-clean`).
 
-## Phase 5: Bounded Auto-Rework Loop
+## Phase 5: Bounded Auto-Rework Loop (Targeted Subtask Rework)
 
-- Read `maxAutoFixRounds` from `detect.defaults.maxAutoFixRounds` (default `2`). Track `reworkRound` starting at `0`.
-- **If Review passes and all verification commands pass**: proceed to Phase 6.
-- **If blocking issues or verification failures remain**:
+- Read `maxAutoFixRounds` from `detect.defaults.maxAutoFixRounds` (default `2`). Track `reworkRound` starting at `0` (per subtask in parallel mode).
+- **If Review passes and verification passes**: proceed to Phase 6.
+- **If blocking issues or verification failures remain** (in parallel mode, rework **only** the failing subtask(s) — never re-run already passing subtasks):
   1. If `reworkRound < maxAutoFixRounds`:
      - Increment `reworkRound`.
-     - Write a structured Review Feedback markdown file listing: exact files & lines, root causes, actual failing command output, and a concrete fix checklist.
-     - Resume the **same** worker run:
+     - Write a structured Review Feedback markdown file listing exact files & lines, root causes, actual failing command output, and a concrete fix checklist.
+     - Resume that specific worker run:
        ```bash
        node "<skill-dir>/scripts/dispatch.mjs" run \
-         --agent "<selected-id>" \
+         --agent "<subtask-agent-id>" \
          --cwd "<workspace>" \
-         --resume-run "<runId>" \
+         --resume-run "<subtask-runId>" \
          --prompt-file "<feedback-path>"
        ```
-     - Return to **Phase 4**.
+     - Return to **Phase 4** for that subtask.
   2. If `reworkRound >= maxAutoFixRounds` and issues still remain:
-     - Report the remaining issues and verification output concisely to the user, then prompt the user (using your host's native picker tool if available, or a numbered list in chat) with options:
+     - Report the remaining issues concisely to the user, then prompt (using your host's native picker tool if available, or a numbered list in chat) with options:
        - `"继续让 <selected-id> 再修 1 轮"`
-       - `"换一个本地 agent 来修复"` (then re-show available agents if chosen)
+       - `"换一个本地 agent 来修复"`
        - `"由当前 Agent 亲自修复收尾"`
        - `"停止并保留当前改动"`
 
-## Phase 6: Finalize & Report
+## Phase 6: Finalize, Merge & Report
 
-1. If `isolation === "worktree"`:
+1. **Single task (`isolation === "worktree"`)**:
    - Apply verified changes back into `<workspace>`:
      ```bash
      node "<skill-dir>/scripts/dispatch.mjs" worktree-apply --run-id "<runId>"
@@ -104,12 +148,24 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
      ```bash
      node "<skill-dir>/scripts/dispatch.mjs" worktree-clean --run-id "<runId>"
      ```
-   - Re-run a quick sanity check in `<workspace>` if needed after applying.
-2. Provide a concise final summary citing:
-   - Chosen agent, total rounds, modified/created files, and observed verification results
-   - A compact **Worker Execution Trace** (distilled from `activityLog` / `artifacts.progressLog`) showing the key operations the external agent performed (commands run, files edited, major milestones) and linking `artifacts.progressLog` when helpful.
+2. **Parallel batch (`isolation === "worktree"`)**:
+   - Apply all passing subtasks back into `<workspace>` (runs automatic cross-task overlap & main-workspace conflict preflight before writing any file):
+     ```bash
+     node "<skill-dir>/scripts/dispatch.mjs" batch-apply --batch-id "<batchId>"
+     ```
+   - If `batch-apply` returns `ok: false` with `conflicts`:
+     - Apply non-conflicting subtasks first via `--tasks <non-conflicting-ids>` if helpful, then inspect the conflicting `filePath` copies listed in `conflicts[].tasks` and merge them cleanly yourself in `<workspace>`.
+   - Run full integrated verification commands (tests, typecheck, build) in `<workspace>` to confirm all merged subtasks work together.
+   - Clean up all temporary worktrees:
+     ```bash
+     node "<skill-dir>/scripts/dispatch.mjs" batch-clean --batch-id "<batchId>"
+     ```
+   - If the plan has additional **Waves** (e.g., Wave 2 depending on Wave 1), proceed to the next Wave (its worktrees will automatically inherit Wave 1's merged uncommitted changes).
+3. Provide a concise final summary citing:
+   - Chosen agent(s) (per subtask if parallel), total rounds, modified/created files, and observed verification results
+   - A compact **Worker Execution Trace** distilled from `activityLog` / `artifacts.progressLog` (linking `artifacts.progressLog` when helpful).
 
 ## References
 
-- Configuration schema (`profiles`, `customAgents`, `defaults`): [references/config-schema.md](./references/config-schema.md)
+- Configuration schema (`profiles`, `customAgents`, `defaults`, `run-batch` manifest): [references/config-schema.md](./references/config-schema.md)
 - Built-in CLI adapter flags, permissions, and troubleshooting: [references/adapters.md](./references/adapters.md)

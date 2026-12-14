@@ -4,7 +4,7 @@ English | [简体中文](./README.zh-CN.md)
 
 A **universal, host-agnostic** coding agent workflow skill for **Claude Code, Codex CLI, Antigravity, OpenCode, pi, Cursor**, and any tool supporting Agent Skills.
 
-Your **current host agent** acts as **Architect & Code Reviewer**—researching the codebase, drafting the implementation plan, reviewing diffs, and running independent verification—while dispatching actual coding to a **user-selected local coding CLI** (`pi`, `codex`, `claude`, `opencode`, `agy`, or custom CLI / model profiles) with a bounded auto-rework loop when issues are found.
+Your **current host agent** acts as **Architect & Code Reviewer**—researching the codebase, drafting the implementation plan, reviewing diffs, and running independent verification—while dispatching actual coding to one or more **user-selected local coding CLIs** (`pi`, `codex`, `claude`, `opencode`, `agy`, or custom CLI / model profiles)—either as a **single task** or as **parallel subtasks** (mixing different agents or fanning out multiple instances of the same agent in isolated Git worktrees)—with a bounded auto-rework loop when issues are found.
 
 ## Workflow
 
@@ -108,6 +108,22 @@ node scripts/install.mjs --uninstall
 | `claude` | `claude` | `-p --output-format stream-json --verbose --permission-mode acceptEdits` | `-p --resume <sessionId>` |
 | `opencode` | `opencode` | `run --format json -f <promptFile>` | `run --session <sessionId>` |
 | `agy` | `agy` | `--output-format stream-json --disable-slash-commands --mode auto -p <prompt>` (supports `--dangerously-skip-permissions`) | `--resume <sessionId> -p <prompt>` |
+
+## Parallel Multi-Agent Dispatch (`run-batch`)
+
+For large tasks that split into multiple separable subtasks (e.g., backend + frontend + tests, or independent modules), `agent-dispatch` supports **parallel batch execution**:
+- **Mix different agents OR fan out the same agent**: Assign `backend → codex`, `frontend → claude`, `tests → pi`, or launch 3 parallel instances of `codex` simultaneously (controlled by `maxConcurrency`, default `3`).
+- **One-click assignment UX**: The host proposes a recommended subtask-to-agent assignment and lets you confirm in one step, switch all subtasks to the same agent, or customize each subtask individually.
+- **Automatic Git worktree isolation & conflict preflight**: Each parallel subtask runs in its own detached Git worktree (automatically seeded with any uncommitted workspace edits so multi-wave tasks build cleanly on earlier waves without temporary commits). `batch-apply` checks for cross-task file overlaps before writing anything to your main workspace, and failed subtasks can be reworked individually via `run --resume-run <runId>`.
+
+```bash
+# Run multiple subtasks in parallel from a manifest
+node skills/agent-dispatch/scripts/dispatch.mjs run-batch --manifest batch.json
+
+# Merge verified non-conflicting worktree changes back to the workspace & clean up
+node skills/agent-dispatch/scripts/dispatch.mjs batch-apply --batch-id <batchId>
+node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
+```
 
 ## Live Progress Visibility
 

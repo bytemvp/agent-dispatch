@@ -15,6 +15,8 @@
     "maxAutoFixRounds": 2,
     "permissionMode": "workspace-write",
     "isolation": "workspace",
+    "parallelIsolation": "worktree",
+    "maxConcurrency": 3,
     "timeoutSeconds": 900,
     "hideBuiltins": []
   },
@@ -60,7 +62,9 @@
 ### `defaults`
 - `maxAutoFixRounds` (`number`, default `2`): Maximum automatic review-and-rework rounds before asking the user how to proceed.
 - `permissionMode` (`"workspace-write" | "danger-full-access"`, default `"workspace-write"`): Headless execution sandbox/approval mode.
-- `isolation` (`"workspace" | "worktree"`, default `"workspace"`): Whether the worker edits the workspace directly or runs in a temporary detached Git worktree.
+- `isolation` (`"workspace" | "worktree"`, default `"workspace"`): Isolation mode for single-task `run`.
+- `parallelIsolation` (`"worktree" | "workspace"`, default `"worktree"`): Isolation mode for parallel `run-batch` (automatically falls back to `"workspace"` outside Git repositories). Newly created worktrees automatically mirror uncommitted changes from the main workspace so multi-wave tasks can build on previous waves without temporary commits.
+- `maxConcurrency` (`number`, default `3`): Maximum number of worker CLIs executed concurrently during `run-batch` (overridable via `--concurrency` or manifest `concurrency`).
 - `timeoutSeconds` (`number`, default `900`): Hard timeout per worker invocation.
 - `hideBuiltins` (`string[]`, default `[]`): Built-in agent IDs (`"pi"`, `"codex"`, `"claude"`, `"opencode"`, `"agy"`) to omit from the selector list.
 
@@ -86,3 +90,40 @@ Array of custom CLI definitions merged by `id`.
 - `args` (`string[]`, required): Initial run args; supports placeholders `{promptFile}`, `{prompt}`, `{sessionId}`, `{cwd}`, `{lastMessageFile}`.
 - `resumeArgs` (`string[]`, optional): Args used when `--resume-run` is active and a `sessionId` was captured.
 - `sessionIdRegex` (`string`, optional): Regex with 1 capture group to extract `sessionId` from raw stdout.
+
+## `run-batch` Manifest Schema
+
+Pass a JSON manifest to `dispatch.mjs run-batch --manifest <path>`:
+
+```json
+{
+  "cwd": "/path/to/workspace",
+  "concurrency": 3,
+  "isolation": "worktree",
+  "permissionMode": "workspace-write",
+  "timeoutSeconds": 900,
+  "tasks": [
+    {
+      "id": "backend",
+      "agent": "codex",
+      "promptFile": "./backend-brief.md"
+    },
+    {
+      "id": "frontend",
+      "agent": "claude",
+      "promptFile": "./frontend-brief.md"
+    },
+    {
+      "id": "tests",
+      "agent": "codex",
+      "promptFile": "./tests-brief.md",
+      "timeoutSeconds": 600
+    }
+  ]
+}
+```
+
+- `tasks[].id` (`string`, optional, defaults to `task-<n>`): Unique subtask identifier used in live progress prefixes (`[<id>/<agent> #1 mm:ss]`) and `batch-apply --tasks`.
+- `tasks[].agent` (`string`, required): Built-in adapter ID, configured profile ID, or custom agent ID. Multiple tasks may share the same `agent` to fan out in parallel.
+- `tasks[].promptFile` / `tasks[].prompt` (one required): Relative `promptFile` paths resolve against the manifest directory.
+- `tasks[].permissionMode` / `tasks[].timeoutSeconds` (optional): Per-subtask overrides.

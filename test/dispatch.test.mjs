@@ -18,14 +18,17 @@ import {
   uninstallSkill
 } from '../scripts/install.mjs';
 import {
+  applyBatch,
   applyWorktree,
   buildInvocation,
+  cleanBatch,
   cleanWorktree,
   detectAgents,
   extractLiveEvents,
   formatElapsed,
   parseAdapterOutput,
   resolveCommand,
+  runBatch,
   runWorker
 } from '../skills/agent-dispatch/scripts/dispatch.mjs';
 
@@ -763,6 +766,271 @@ if (outFile) fs.writeFileSync(outFile, 'All done!', 'utf8');
     assert.equal(quietRun.status, 0, `dispatch CLI --quiet failed: ${quietRun.stderr}`);
     assert.equal(quietRun.stderr.trim(), '');
     assert.equal(JSON.parse(quietRun.stdout).ok, true);
+  } finally {
+    if (prevRunDirEnv === undefined) {
+      delete process.env.AGENT_DISPATCH_RUN_DIR;
+    } else {
+      process.env.AGENT_DISPATCH_RUN_DIR = prevRunDirEnv;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('runBatch supports mixed agents and same-agent fan-out, Wave 1->Wave 2 worktree seeding, partial rework, and CLI commands', async () => {
+  const tmp = makeTempDir('aw-batch-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  // Fake codex writes target file named in prompt ("WRITE:<file>:<content>") and optionally reads "READ:<file>"
+  createFakeCli(
+    binDir,
+    'codex',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const outIdx = args.indexOf('-o');
+const outFile = outIdx !== -1 ? args[outIdx + 1] : null;
+const prompt = fs.readFileSync(0, 'utf8').trim();
+const isResume = args[1] === 'resume';
+
+if (prompt.startsWith('FAIL_FIRST') && !isResume) {
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-fail-once' }));
+  if (outFile) fs.writeFileSync(outFile, 'simulated failure', 'utf8');
+  process.exit(1);
+}
+
+const readMatch = prompt.match(/READ:([^\\s]+)/);
+let readVal = '';
+if (readMatch) {
+  readVal = fs.readFileSync(path.join(process.cwd(), readMatch[1]), 'utf8').trim();
+}
+const writeMatch = prompt.match(/WRITE:([^:]+):(.+)/);
+if (writeMatch) {
+  const [, rel, body] = writeMatch;
+  const full = path.join(process.cwd(), rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, (readVal ? readVal + '+' : '') + body + '\\n', 'utf8');
+}
+console.log(JSON.stringify({ type: 'thread.started', thread_id: isResume ? args[args.length - 2] : 'th-ok' }));
+console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'codex ok' } }));
+if (outFile) fs.writeFileSync(outFile, 'codex ok', 'utf8');
+`
+  );
+
+  createFakeCli(
+    binDir,
+    'pi',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const atArg = args.find((a) => a.startsWith('@'));
+const prompt = atArg ? fs.readFileSync(atArg.slice(1), 'utf8').trim() : '';
+const writeMatch = prompt.match(/WRITE:([^:]+):(.+)/);
+if (writeMatch) {
+  const [, rel, body] = writeMatch;
+  const full = path.join(process.cwd(), rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, body + '\\n', 'utf8');
+}
+console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'pi ok' }] } }));
+`
+  );
+
+  const prevRunDirEnv = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    // Wave 1: mixed agents (codex x2 + pi x1) with concurrency 2; one codex fails first then gets reworked
+    const progressEvents = [];
+    const wave1 = await runBatch({
+      cwd: repoDir,
+      concurrency: 2,
+      homeDir,
+      envPath: binDir,
+      onProgress: (ev) => progressEvents.push(ev),
+      tasks: [
+        { id: 'api', agent: 'codex', prompt: 'WRITE:src/api.txt:api-v1' },
+        { id: 'ui', agent: 'pi', prompt: 'WRITE:src/ui.txt:ui-v1' },
+        { id: 'worker', agent: 'codex', prompt: 'FAIL_FIRST WRITE:src/worker.txt:worker-v1' }
+      ]
+    });
+
+    assert.equal(wave1.ok, false);
+    assert.equal(wave1.isolation, 'worktree');
+    assert.equal(wave1.concurrency, 2);
+    assert.equal(wave1.summary.total, 3);
+    assert.equal(wave1.summary.succeeded, 2);
+    assert.equal(wave1.summary.failed, 1);
+    assert.equal(wave1.overlappingFiles.length, 0);
+    assert.ok(progressEvents.some((e) => e.line.includes('[api/codex #1')));
+    assert.ok(progressEvents.some((e) => e.line.includes('[ui/pi #1')));
+    assert.ok(fs.existsSync(wave1.artifacts.progressLog));
+
+    // Main workspace is untouched before batch-apply
+    assert.equal(fs.existsSync(path.join(repoDir, 'src', 'api.txt')), false);
+
+    // Rework ONLY the failed 'worker' subtask via --resume-run
+    const failedTask = wave1.tasks.find((t) => t.taskId === 'worker');
+    assert.equal(failedTask.ok, false);
+    assert.ok(failedTask.runId);
+    const reworked = await runWorker({
+      agentId: 'codex',
+      cwd: repoDir,
+      resumeRunId: failedTask.runId,
+      promptText: 'WRITE:src/worker.txt:worker-fixed',
+      homeDir,
+      envPath: binDir
+    });
+    assert.equal(reworked.ok, true);
+    assert.equal(reworked.round, 2);
+
+    // batch-apply automatically picks up the reworked worker alongside api and ui
+    const applied1 = applyBatch({ batchId: wave1.batchId });
+    assert.equal(applied1.ok, true);
+    assert.equal(applied1.applied, true);
+    assert.deepEqual(applied1.appliedFiles, ['src/api.txt', 'src/ui.txt', 'src/worker.txt']);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'src', 'api.txt'), 'utf8'), 'api-v1\n');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'src', 'ui.txt'), 'utf8'), 'ui-v1\n');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'src', 'worker.txt'), 'utf8'), 'worker-fixed\n');
+
+    const cleaned1 = cleanBatch({ batchId: wave1.batchId });
+    assert.equal(cleaned1.ok, true);
+    assert.ok(cleaned1.cleanedTasks.every((t) => t.cleaned === true));
+
+    // Wave 2 via CLI: worktrees automatically inherit Wave 1's UNCOMMITTED src/api.txt!
+    const manifestPath = path.join(tmp, 'wave2-manifest.json');
+    const promptPath = path.join(tmp, 'wave2-t1.md');
+    fs.writeFileSync(promptPath, 'READ:src/api.txt WRITE:src/consumer.txt:consumed', 'utf8');
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        cwd: repoDir,
+        concurrency: 2,
+        tasks: [
+          { id: 'consumer', agent: 'codex', promptFile: './wave2-t1.md' },
+          { id: 'docs', agent: 'pi', prompt: 'WRITE:docs/readme.txt:wave2-docs' }
+        ]
+      }),
+      'utf8'
+    );
+
+    const dispatchScript = path.resolve('skills/agent-dispatch/scripts/dispatch.mjs');
+    const cliEnv = {
+      ...process.env,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}`,
+      Path: `${binDir}${path.delimiter}${process.env.Path || process.env.PATH || ''}`,
+      AGENT_DISPATCH_RUN_DIR: runBaseDir
+    };
+
+    const batchCli = spawnSync(
+      process.execPath,
+      [dispatchScript, 'run-batch', '--manifest', manifestPath],
+      { encoding: 'utf8', env: cliEnv, windowsHide: true }
+    );
+    assert.equal(batchCli.status, 0, `run-batch CLI failed: ${batchCli.stderr}`);
+    assert.match(batchCli.stderr, /\[consumer\/codex #1/);
+    assert.match(batchCli.stderr, /\[batch \d\d:\d\d\]/);
+    const wave2 = JSON.parse(batchCli.stdout);
+    assert.equal(wave2.ok, true);
+    const consumerTask = wave2.tasks.find((t) => t.taskId === 'consumer');
+    // Seeded Wave 1 files must NOT show up as consumer's newUntrackedFiles
+    assert.deepEqual(consumerTask.newUntrackedFiles, ['src/consumer.txt']);
+    assert.ok(consumerTask.seededDirtyFiles.includes('src/api.txt'));
+
+    const applyCli = spawnSync(
+      process.execPath,
+      [dispatchScript, 'batch-apply', '--batch-id', wave2.batchId],
+      { encoding: 'utf8', env: cliEnv, windowsHide: true }
+    );
+    assert.equal(applyCli.status, 0, `batch-apply CLI failed: ${applyCli.stderr}`);
+    const applied2 = JSON.parse(applyCli.stdout);
+    assert.equal(applied2.ok, true);
+    assert.deepEqual(applied2.appliedFiles, ['docs/readme.txt', 'src/consumer.txt']);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'src', 'consumer.txt'), 'utf8'), 'api-v1+consumed\n');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'docs', 'readme.txt'), 'utf8'), 'wave2-docs\n');
+
+    const cleanCli = spawnSync(
+      process.execPath,
+      [dispatchScript, 'batch-clean', '--batch-id', wave2.batchId],
+      { encoding: 'utf8', env: cliEnv, windowsHide: true }
+    );
+    assert.equal(cleanCli.status, 0, `batch-clean CLI failed: ${cleanCli.stderr}`);
+    assert.equal(JSON.parse(cleanCli.stdout).ok, true);
+  } finally {
+    if (prevRunDirEnv === undefined) {
+      delete process.env.AGENT_DISPATCH_RUN_DIR;
+    } else {
+      process.env.AGENT_DISPATCH_RUN_DIR = prevRunDirEnv;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('applyBatch blocks and leaves main workspace untouched when parallel tasks edit the same file', async () => {
+  const tmp = makeTempDir('aw-conflict-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'codex',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const prompt = fs.readFileSync(0, 'utf8').trim();
+fs.writeFileSync(path.join(process.cwd(), 'tracked.txt'), prompt + '\\n', 'utf8');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-c' }));
+`
+  );
+
+  const prevRunDirEnv = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    const batch = await runBatch({
+      cwd: repoDir,
+      homeDir,
+      envPath: binDir,
+      tasks: [
+        { id: 't1', agent: 'codex', prompt: 'edit-from-t1' },
+        { id: 't2', agent: 'codex', prompt: 'edit-from-t2' }
+      ]
+    });
+
+    assert.equal(batch.ok, true);
+    assert.deepEqual(batch.overlappingFiles, [{ path: 'tracked.txt', tasks: ['t1', 't2'] }]);
+
+    const applyRes = applyBatch({ batchId: batch.batchId });
+    assert.equal(applyRes.ok, false);
+    assert.equal(applyRes.applied, false);
+    assert.equal(applyRes.conflicts.length, 1);
+    assert.equal(applyRes.conflicts[0].path, 'tracked.txt');
+    assert.equal(applyRes.conflicts[0].kind, 'cross-task');
+    assert.equal(applyRes.conflicts[0].tasks.length, 2);
+    // Main workspace must remain completely untouched
+    assert.equal(fs.readFileSync(path.join(repoDir, 'tracked.txt'), 'utf8'), 'initial\n');
+
+    // Selecting only one non-conflicting task via --tasks still works cleanly
+    const singleApply = applyBatch({ batchId: batch.batchId, taskIds: ['t1'] });
+    assert.equal(singleApply.ok, true);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'tracked.txt'), 'utf8'), 'edit-from-t1\n');
+
+    cleanBatch({ batchId: batch.batchId });
   } finally {
     if (prevRunDirEnv === undefined) {
       delete process.env.AGENT_DISPATCH_RUN_DIR;

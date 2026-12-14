@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-一个**通用、跨宿主**的 Coding Agent 调度工作流 Skill（适用于 **Claude Code、Codex CLI、Antigravity、OpenCode、pi、Cursor** 等所有支持 Agent Skills 的工具）：由**当前宿主 Agent** 负责**调研代码、制定实施方案、Code Review 与独立验证**；到具体编码实施阶段时，引导你从本机已安装的 Coding Agent（`pi`、`codex`、`claude`、`opencode`、`agy` 或自定义 CLI / 模型档位）中选择执行者，并在 Review 发现问题时自动返工闭环。
+一个**通用、跨宿主**的 Coding Agent 调度工作流 Skill（适用于 **Claude Code、Codex CLI、Antigravity、OpenCode、pi、Cursor** 等所有支持 Agent Skills 的工具）：由**当前宿主 Agent** 负责**调研代码、制定实施方案、Code Review 与独立验证**；到具体编码实施阶段时，支持**单任务委派**或**大任务拆分并行委派**（可不同子任务混搭不同 Agent，或同一 Agent 多开并行，各自运行在隔离的 Git worktree 中），并在 Review 发现问题时自动针对失败子任务返工闭环。
 
 ## 核心工作流
 
@@ -105,6 +105,22 @@ node scripts/install.mjs --uninstall
 | `claude` | `claude` | `-p --output-format stream-json --verbose --permission-mode acceptEdits` | `-p --resume <sessionId>` |
 | `opencode` | `opencode` | `run --format json -f <promptFile>` | `run --session <sessionId>` |
 | `agy` | `agy` | `--output-format stream-json --disable-slash-commands --mode auto -p <prompt>`（支持 `--dangerously-skip-permissions`） | `--resume <sessionId> -p <prompt>` |
+
+## 多任务并行委派（`run-batch`）
+
+面对可以拆分为多个独立模块的大任务（例如后端 + 前端 + 测试，或多个独立功能块），`agent-dispatch` 支持**多 Agent 并行派发**：
+- **支持混搭不同 Agent，也支持同一 Agent 多开**：例如 `backend → codex`、`frontend → claude`、`tests → pi`，或者同时并发启动 3 个 `codex` 实例（默认并发上限 `maxConcurrency: 3`）。
+- **推荐分配 + 一键切换**：宿主先给出子任务拆分与推荐 Agent 分配，1 次选择即可按推荐启动、全切同一个 Agent 多开，或逐个子任务单独指定。
+- **自动 worktree 隔离与冲突预检**：Git 仓库下每个并行子任务自动分配独立 detached worktree，且自动同步主工作区未提交改动（方便 Wave 1 → Wave 2 分波次衔接，不污染 Git 提交历史）；`batch-apply` 合并前会检测跨子任务文件重叠，无冲突一键合入、有冲突阻断交宿主合并；单个子任务失败只需对其 `runId` 局部 `--resume-run` 返工，已通过的子任务无需重跑。
+
+```bash
+# 按 manifest 并行执行多个子任务
+node skills/agent-dispatch/scripts/dispatch.mjs run-batch --manifest batch.json
+
+# 检查冲突并合并回主工作区，随后清理临时 worktree
+node skills/agent-dispatch/scripts/dispatch.mjs batch-apply --batch-id <batchId>
+node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
+```
 
 ## 实时进度可见性
 
