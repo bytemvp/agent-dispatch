@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-一个**通用、跨宿主**的 Coding Agent 调度工作流 Skill（适用于 **Claude Code、Codex CLI、Antigravity、OpenCode、pi、Cursor** 等所有支持 Agent Skills 的工具）：由**当前宿主 Agent** 负责**调研代码、制定实施方案、Code Review 与独立验证**；到具体编码实施阶段时，支持**单任务委派**或**大任务拆分并行委派**（可不同子任务混搭不同 Agent，或同一 Agent 多开并行，各自运行在隔离的 Git worktree 中），并在 Review 发现问题时自动针对失败子任务返工闭环。
+一个**通用、跨宿主**的 Coding Agent 调度工作流 Skill（适用于 **Claude Code、Codex CLI、Antigravity、OpenCode、pi、omp、GitHub Copilot CLI、Qwen Code、Cursor** 等所有支持 Agent Skills 的工具）：由**当前宿主 Agent** 负责**调研代码、制定实施方案、Code Review 与独立验证**；到具体编码实施阶段时，支持**单任务委派**或**大任务拆分并行委派**（可不同子任务混搭不同 Agent，或同一 Agent 多开并行，各自运行在隔离的 Git worktree 中），并在 Review 发现问题时自动针对失败子任务返工闭环。
 
 ## 核心工作流
 
@@ -17,7 +17,7 @@
    │
    ├─ 选择「调整方案 / 暂不执行」 ──▶ 修订方案
    ├─ 选择「由当前 Agent 直接实施」 ──▶ 当前宿主自行完成
-   └─ 选择本地 Agent (如 pi / codex / claude / opencode / agy / 自定义档位)
+   └─ 选择本地 Agent (如 pi / omp / codex / claude / opencode / agy / copilot / qwen / 自定义档位)
          │
          ▼
    [Phase 3] dispatch.mjs run 派发 headless 任务（记录 git 基线 / 可选 worktree）
@@ -34,7 +34,7 @@
 
 ## 快速安装
 
-前置依赖：Node.js >= 20，以及至少一个本地 coding agent CLI（例如 `pi`、`codex`、`claude`、`opencode`、`agy`）。
+前置依赖：Node.js >= 20，以及至少一个本地 coding agent CLI（例如 `pi`、`omp`、`codex`、`claude`、`opencode`、`agy`、`copilot`、`qwen`）。
 
 ### 方式一：使用 `skills` CLI（标准 Agent Skills 生态）
 
@@ -44,7 +44,7 @@ npx skills add bytemvp/agent-dispatch
 
 ### 方式二：使用内置多 Agent 智能安装器（推荐，自动覆盖本机已安装的所有 Agent）
 
-无参数运行时，安装器会自动安装到跨工具标准目录 `~/.agents/skills/agent-dispatch`，并同步安装到本机已探测到的 Agent 目录（Claude Code、Codex、Antigravity、OpenCode、pi、Cursor），同时输出本机可用的 Worker CLI 列表；重复运行即原地升级：
+无参数运行时，安装器会自动安装到跨工具标准目录 `~/.agents/skills/agent-dispatch`，并同步安装到本机已探测到的 Agent 目录（Claude Code、Codex、Antigravity、OpenCode、pi、omp、GitHub Copilot CLI、Qwen Code、Cursor），同时输出本机可用的 Worker CLI 列表；重复运行即原地升级：
 
 ```bash
 # 全局自动探测并安装到本机已有的所有 Agent 目录
@@ -94,17 +94,25 @@ node scripts/install.mjs --uninstall
 | `antigravity` | `~/.gemini/config/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | 独立文件 `~/.gemini/config/rules/agent-dispatch.md` / `<ws>/.agents/rules/agent-dispatch.md` |
 | `opencode` | `~/.config/opencode/skills/agent-dispatch` | `<ws>/.opencode/skills/agent-dispatch` | 标记块写入 `~/.config/opencode/AGENTS.md` / `<ws>/AGENTS.md` |
 | `pi` | `~/.pi/agent/skills/agent-dispatch` | `<ws>/.pi/skills/agent-dispatch` | 标记块写入 `~/.pi/agent/AGENTS.md` / `<ws>/AGENTS.md` |
+| `omp` | `~/.omp/agent/skills/agent-dispatch` | `<ws>/.omp/skills/agent-dispatch` | 标记块写入 `~/.omp/agent/AGENTS.md` / `<ws>/AGENTS.md` |
+| `copilot` | `~/.copilot/skills/agent-dispatch` | `<ws>/.github/skills/agent-dispatch` | 标记块写入 `~/.copilot/copilot-instructions.md` / `<ws>/.github/copilot-instructions.md` |
+| `qwen` | `~/.qwen/skills/agent-dispatch` | `<ws>/.qwen/skills/agent-dispatch` | 标记块写入 `~/.qwen/QWEN.md` / `<ws>/QWEN.md` |
 | `cursor` | `~/.cursor/skills/agent-dispatch` | `<ws>/.cursor/skills/agent-dispatch` | 项目级独立文件 `<ws>/.cursor/rules/agent-dispatch.mdc` |
 
 ## 支持的内置 Worker Agent
 
-| ID | CLI | 无头执行与权限策略 | 会话续传 (`--resume-run`) |
-| :--- | :--- | :--- | :--- |
-| `pi` | `pi` | `-p --mode json --approve --exclude-tools ask_question` | 固定 `--session-id <uuid>` |
-| `codex` | `codex` | `exec -s workspace-write --json`（支持 `danger-full-access`） | `exec resume <threadId>` |
-| `claude` | `claude` | `-p --output-format stream-json --verbose --permission-mode acceptEdits` | `-p --resume <sessionId>` |
-| `opencode` | `opencode` | `run --format json -f <promptFile>` | `run --session <sessionId>` |
-| `agy` | `agy` | `--output-format stream-json --disable-slash-commands --mode auto -p <prompt>`（支持 `--dangerously-skip-permissions`） | `--resume <sessionId> -p <prompt>` |
+| ID | CLI | 无头执行与权限策略 | 会话续传 (`--resume-run`) | 验证状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| `pi` | `pi` | `-p --mode json --approve --exclude-tools ask_question` | 固定 `--session-id <uuid>` | 本地已验证 |
+| `omp` | `omp` | `-p --mode json --no-pty --auto-approve @<promptFile>`（支持 `--approval-mode yolo`） | 固定 `--session-id <uuid>` | 本地已验证 |
+| `codex` | `codex` | `exec -s workspace-write --json`（支持 `danger-full-access`） | `exec resume <threadId>` | 本地已验证 |
+| `claude` | `claude` | `-p --output-format stream-json --verbose --permission-mode acceptEdits` | `-p --resume <sessionId>` | 按官方 CLI 规范实现 |
+| `opencode` | `opencode` | `run --format json -f <promptFile>` | `run --session <sessionId>` | 按官方 CLI 规范实现 |
+| `agy` | `agy` | `--output-format stream-json --disable-slash-commands --mode auto -p <prompt>`（支持 `--dangerously-skip-permissions`） | `--resume <sessionId> -p <prompt>` | 本地已验证 |
+| `copilot` | `copilot` | `--output-format json --autopilot --allow-tool write -p <prompt>`（支持 `--yolo`、`--model`、`--agent`；超过 16k 字符时引用 `<promptFile>`） | `--resume <sessionId>` | 按官方 CLI 规范实现 |
+| `qwen` | `qwen` | `--output-format stream-json --approval-mode auto-edit -p <prompt>`（支持 `--yolo`、`-m <model>`；超过 16k 字符时引用 `<promptFile>`） | `--resume <sessionId>` | 按官方 CLI 规范实现 |
+
+> 验证说明：`pi`、`omp`、`codex`、`agy` 已在本地端到端验证；`claude`、`opencode`、`copilot`、`qwen` 按官方无头 CLI 规范实现，并通过单元测试与 Mock CLI 端到端测试。`copilot` 默认采用最小权限（`--allow-tool write`），如需执行 shell 命令可在 profile 中增加 `extraArgs: ["--allow-tool", "shell"]`。
 
 ## 多任务并行委派（`run-batch`）
 
@@ -125,7 +133,7 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
 ## 实时进度可见性
 
 派发任务给外部 Agent 后，执行过程不再是黑盒：
-- **终端 / 命令卡片实时流**：`dispatch.mjs run` 会实时解析各 Agent 的流式 JSON 事件（`codex` / `pi` / `opencode` 的 JSONL 及 `claude` / `agy` 的 `stream-json`），将思考摘要、工具调用、命令执行、文件改动实时打印到 `stderr`（同时保持 `stdout` 为纯净 JSON，可通过 `--quiet` 关闭）。
+- **终端 / 命令卡片实时流**：`dispatch.mjs run` 会实时解析各 Agent 的流式 JSON 事件（`codex` / `pi` / `omp` / `opencode` / `copilot` 的 JSONL 及 `claude` / `agy` / `qwen` 的 `stream-json`），将思考摘要、工具调用、命令执行、文件改动实时打印到 `stderr`（同时保持 `stdout` 为纯净 JSON，可通过 `--quiet` 关闭）。
 - **宿主渐进增强播报**：当宿主支持后台任务超时唤醒或状态栏（如 `NotificationTimeoutSeconds`、`manage_task`、`update_focus`）时，会自动同步最新进度并播报阶段进展；普通终端宿主直接等待执行结束即可。
 - **操作轨迹回放**：所有步骤会实时写入 `artifacts.progressLog`，并在返回 JSON 中附带结构化 `activityLog`，交付总结时一并呈现外部 Agent 的关键操作轨迹。
 

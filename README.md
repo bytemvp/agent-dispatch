@@ -2,9 +2,9 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-A **universal, host-agnostic** coding agent workflow skill for **Claude Code, Codex CLI, Antigravity, OpenCode, pi, Cursor**, and any tool supporting Agent Skills.
+A **universal, host-agnostic** coding agent workflow skill for **Claude Code, Codex CLI, Antigravity, OpenCode, pi, omp, GitHub Copilot CLI, Qwen Code, Cursor**, and any tool supporting Agent Skills.
 
-Your **current host agent** acts as **Architect & Code Reviewer**—researching the codebase, drafting the implementation plan, reviewing diffs, and running independent verification—while dispatching actual coding to one or more **user-selected local coding CLIs** (`pi`, `codex`, `claude`, `opencode`, `agy`, or custom CLI / model profiles)—either as a **single task** or as **parallel subtasks** (mixing different agents or fanning out multiple instances of the same agent in isolated Git worktrees)—with a bounded auto-rework loop when issues are found.
+Your **current host agent** acts as **Architect & Code Reviewer**—researching the codebase, drafting the implementation plan, reviewing diffs, and running independent verification—while dispatching actual coding to one or more **user-selected local coding CLIs** (`pi`, `omp`, `codex`, `claude`, `opencode`, `agy`, `copilot`, `qwen`, or custom CLI / model profiles)—either as a **single task** or as **parallel subtasks** (mixing different agents or fanning out multiple instances of the same agent in isolated Git worktrees)—with a bounded auto-rework loop when issues are found.
 
 ## Workflow
 
@@ -19,7 +19,7 @@ User Request
    │
    ├─ "Adjust plan / hold off" ──▶ Revise plan
    ├─ "Implement directly with current agent" ──▶ Host agent edits directly
-   └─ Pick a local CLI (e.g. pi / codex / claude / opencode / agy / custom profile)
+   └─ Pick a local CLI (e.g. pi / omp / codex / claude / opencode / agy / copilot / qwen / custom profile)
          │
          ▼
    [Phase 3] dispatch.mjs run dispatches headless task (git baseline / optional worktree)
@@ -36,7 +36,7 @@ User Request
 
 ## Quick Install
 
-Prerequisites: **Node.js >= 20** and at least one local coding agent CLI (`pi`, `codex`, `claude`, `opencode`, `agy`, or a custom CLI).
+Prerequisites: **Node.js >= 20** and at least one local coding agent CLI (`pi`, `omp`, `codex`, `claude`, `opencode`, `agy`, `copilot`, `qwen`, or a custom CLI).
 
 ### Option 1: Install via `skills` CLI (Agent Skills ecosystem)
 
@@ -46,7 +46,7 @@ npx skills add bytemvp/agent-dispatch
 
 ### Option 2: Built-in Multi-Agent Installer (Recommended)
 
-Running with no flags installs into the cross-agent standard directory (`~/.agents/skills/agent-dispatch`) **and** automatically syncs to every installed host agent directory detected on your machine (Claude Code, Codex, Antigravity, OpenCode, pi, Cursor), then prints the detected local worker CLIs. Re-running upgrades in place:
+Running with no flags installs into the cross-agent standard directory (`~/.agents/skills/agent-dispatch`) **and** automatically syncs to every installed host agent directory detected on your machine (Claude Code, Codex, Antigravity, OpenCode, pi, omp, GitHub Copilot CLI, Qwen Code, Cursor), then prints the detected local worker CLIs. Re-running upgrades in place:
 
 ```bash
 # Auto-detect and install globally into all locally present agent directories
@@ -97,17 +97,25 @@ node scripts/install.mjs --uninstall
 | `antigravity` | `~/.gemini/config/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | Standalone `~/.gemini/config/rules/agent-dispatch.md` / `<ws>/.agents/rules/agent-dispatch.md` |
 | `opencode` | `~/.config/opencode/skills/agent-dispatch` | `<ws>/.opencode/skills/agent-dispatch` | Managed block in `~/.config/opencode/AGENTS.md` / `<ws>/AGENTS.md` |
 | `pi` | `~/.pi/agent/skills/agent-dispatch` | `<ws>/.pi/skills/agent-dispatch` | Managed block in `~/.pi/agent/AGENTS.md` / `<ws>/AGENTS.md` |
+| `omp` | `~/.omp/agent/skills/agent-dispatch` | `<ws>/.omp/skills/agent-dispatch` | Managed block in `~/.omp/agent/AGENTS.md` / `<ws>/AGENTS.md` |
+| `copilot` | `~/.copilot/skills/agent-dispatch` | `<ws>/.github/skills/agent-dispatch` | Managed block in `~/.copilot/copilot-instructions.md` / `<ws>/.github/copilot-instructions.md` |
+| `qwen` | `~/.qwen/skills/agent-dispatch` | `<ws>/.qwen/skills/agent-dispatch` | Managed block in `~/.qwen/QWEN.md` / `<ws>/QWEN.md` |
 | `cursor` | `~/.cursor/skills/agent-dispatch` | `<ws>/.cursor/skills/agent-dispatch` | Project standalone `<ws>/.cursor/rules/agent-dispatch.mdc` |
 
 ## Built-in Worker Adapters
 
-| ID | CLI | Headless Execution & Permissions | Session Resume (`--resume-run`) |
-| :--- | :--- | :--- | :--- |
-| `pi` | `pi` | `-p --mode json --approve --exclude-tools ask_question` | Deterministic `--session-id <uuid>` |
-| `codex` | `codex` | `exec -s workspace-write --json` (supports `danger-full-access`) | `exec resume <threadId>` |
-| `claude` | `claude` | `-p --output-format stream-json --verbose --permission-mode acceptEdits` | `-p --resume <sessionId>` |
-| `opencode` | `opencode` | `run --format json -f <promptFile>` | `run --session <sessionId>` |
-| `agy` | `agy` | `--output-format stream-json --disable-slash-commands --mode auto -p <prompt>` (supports `--dangerously-skip-permissions`) | `--resume <sessionId> -p <prompt>` |
+| ID | CLI | Headless Execution & Permissions | Session Resume (`--resume-run`) | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| `pi` | `pi` | `-p --mode json --approve --exclude-tools ask_question` | Deterministic `--session-id <uuid>` | Verified locally |
+| `omp` | `omp` | `-p --mode json --no-pty --auto-approve @<promptFile>` (supports `--approval-mode yolo`) | Deterministic `--session-id <uuid>` | Verified locally |
+| `codex` | `codex` | `exec -s workspace-write --json` (supports `danger-full-access`) | `exec resume <threadId>` | Verified locally |
+| `claude` | `claude` | `-p --output-format stream-json --verbose --permission-mode acceptEdits` | `-p --resume <sessionId>` | Implemented per official CLI spec |
+| `opencode` | `opencode` | `run --format json -f <promptFile>` | `run --session <sessionId>` | Implemented per official CLI spec |
+| `agy` | `agy` | `--output-format stream-json --disable-slash-commands --mode auto -p <prompt>` (supports `--dangerously-skip-permissions`) | `--resume <sessionId> -p <prompt>` | Verified locally |
+| `copilot` | `copilot` | `--output-format json --autopilot --allow-tool write -p <prompt>` (supports `--yolo`, `--model`, `--agent`; >16k prompts reference `<promptFile>`) | `--resume <sessionId>` | Implemented per official CLI spec |
+| `qwen` | `qwen` | `--output-format stream-json --approval-mode auto-edit -p <prompt>` (supports `--yolo`, `-m <model>`; >16k prompts reference `<promptFile>`) | `--resume <sessionId>` | Implemented per official CLI spec |
+
+> Verification note: `pi`, `omp`, `codex`, and `agy` are verified locally end-to-end; `claude`, `opencode`, `copilot`, and `qwen` are implemented against their official headless CLI specs and covered by unit + mock-CLI tests. `copilot` defaults to least privilege (`--allow-tool write`); add `extraArgs: ["--allow-tool", "shell"]` to its profile if shell execution is required.
 
 ## Parallel Multi-Agent Dispatch (`run-batch`)
 
@@ -128,7 +136,7 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
 ## Live Progress Visibility
 
 Dispatched workers never run as a black box:
-- **Real-time stream on `stderr`**: `dispatch.mjs run` incrementally parses each adapter's JSONL / `stream-json` output and streams formatted single-line steps (thinking, tool calls, commands, file edits) to `stderr` while keeping `stdout` strictly valid JSON (disable streaming with `--quiet`).
+- **Real-time stream on `stderr`**: `dispatch.mjs run` incrementally parses each adapter's JSONL / `stream-json` output (including `omp --mode json`, `copilot` JSONL, and `qwen` `stream-json` events) and streams formatted single-line steps (thinking, tool calls, commands, file edits) to `stderr` while keeping `stdout` strictly valid JSON (disable streaming with `--quiet`).
 - **Progressive host enhancements**: Hosts with interactive pickers (`ask_question` / `AskUserQuestion`) or async task notifications and status bars (`NotificationTimeoutSeconds`, `manage_task`, `update_focus`) automatically use them; other hosts fall back cleanly to numbered chat choices and standard shell execution.
 - **Execution trace**: Every step is recorded in `artifacts.progressLog` and returned in `activityLog` so final summaries include an auditable trace of what the worker actually did.
 

@@ -146,6 +146,60 @@ export const AGENT_TARGETS = [
     })
   },
   {
+    id: 'omp',
+    label: 'omp (~/.omp/agent)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.omp')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.omp', 'agent', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.omp', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.omp', 'agent', 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'copilot',
+    label: 'GitHub Copilot CLI (~/.copilot)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.copilot')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.copilot', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.github', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.copilot', 'copilot-instructions.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, '.github', 'copilot-instructions.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'qwen',
+    label: 'Qwen Code (~/.qwen)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.qwen')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.qwen', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.qwen', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.qwen', 'QWEN.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'QWEN.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
     id: 'cursor',
     label: 'Cursor (~/.cursor)',
     alwaysInclude: false,

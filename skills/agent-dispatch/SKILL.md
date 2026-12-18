@@ -3,8 +3,8 @@ name: agent-dispatch
 description: >-
   Use when the user asks the current AI coding agent to design the implementation
   plan and review/verify the code while delegating actual coding to one or more
-  user-selected local coding agent CLIs (such as pi, codex, claude, opencode,
-  agy, or custom CLI profiles) in single-task or parallel multi-subtask mode.
+  user-selected local coding agent CLIs (such as pi, omp, codex, claude, opencode,
+  agy, copilot, qwen, or custom CLI profiles) in single-task or parallel multi-subtask mode.
   Triggers on requests like "出方案并让本地 agent 实施", "弹出选择框选本地 coding
   agent", "拆分并行委派多个 agent", "plan and delegate implementation", or
   invoking agent-dispatch explicitly.

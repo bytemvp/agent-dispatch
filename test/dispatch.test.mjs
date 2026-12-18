@@ -20,6 +20,7 @@ import {
 import {
   applyBatch,
   applyWorktree,
+  BUILTIN_ADAPTERS as DISPATCH_BUILTIN_ADAPTERS,
   buildInvocation,
   cleanBatch,
   cleanWorktree,
@@ -31,6 +32,10 @@ import {
   runBatch,
   runWorker
 } from '../skills/agent-dispatch/scripts/dispatch.mjs';
+import {
+  ADAPTER_MAP,
+  BUILTIN_ADAPTERS
+} from '../skills/agent-dispatch/scripts/adapters/index.mjs';
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -130,10 +135,41 @@ test('resolveCommand and detectAgents respect PATH, hideBuiltins, profiles, cust
   assert.deepEqual(availableIds, ['pi', 'codex', 'codex-high', 'mybot']);
 
   const unavailableIds = detected.unavailable.map((u) => u.id);
+  assert.ok(unavailableIds.includes('omp'));
   assert.ok(unavailableIds.includes('opencode'));
   assert.ok(unavailableIds.includes('agy'));
   assert.ok(unavailableIds.includes('claude-fast'));
   assert.ok(!unavailableIds.includes('claude'), 'hidden builtin should not appear in unavailable');
+
+  // When omp is on PATH and an omp profile is configured, both resolve cleanly
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'omp.cmd'), '@echo off\r\n', 'utf8');
+  } else {
+    const ompPath = path.join(binDir, 'omp');
+    fs.writeFileSync(ompPath, '#!/usr/bin/env sh\n', 'utf8');
+    fs.chmodSync(ompPath, 0o755);
+  }
+  const wsConfigPath = path.join(wsDir, '.agents', 'agent-dispatch.json');
+  const wsConfig = JSON.parse(fs.readFileSync(wsConfigPath, 'utf8'));
+  wsConfig.profiles['omp-preset'] = {
+    adapter: 'omp',
+    label: 'omp preset',
+    model: 'gpt-5',
+    preset: 'default',
+    ompProfile: 'fast'
+  };
+  fs.writeFileSync(wsConfigPath, JSON.stringify(wsConfig), 'utf8');
+
+  const detectedWithOmp = detectAgents({ cwd: wsDir, homeDir, envPath: binDir });
+  const ompBuiltin = detectedWithOmp.agents.find((a) => a.id === 'omp');
+  assert.ok(ompBuiltin, 'omp builtin should be detected when on PATH');
+  assert.equal(ompBuiltin.kind, 'builtin');
+  assert.equal(ompBuiltin.adapter, 'omp');
+  const ompProfileAgent = detectedWithOmp.agents.find((a) => a.id === 'omp-preset');
+  assert.ok(ompProfileAgent, 'omp profile should be available when omp is on PATH');
+  assert.equal(ompProfileAgent.kind, 'profile');
+  assert.equal(ompProfileAgent.adapter, 'omp');
+  assert.equal(ompProfileAgent.profile.ompProfile, 'fast');
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -152,6 +188,63 @@ test('buildInvocation generates correct flags for all built-in adapters across i
   assert.ok(piInit.args.includes('@/tmp/prompt.md'));
   const piResume = buildInvocation({ agentEntry: piEntry, promptText: 'fix', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', isResume: true, sessionId: piInit.sessionId });
   assert.equal(piResume.sessionId, piInit.sessionId);
+
+  // omp initial & resume
+  const ompEntry = {
+    id: 'omp-preset',
+    adapter: 'omp',
+    profile: {
+      provider: 'openai',
+      model: 'gpt-5',
+      thinking: 'high',
+      preset: 'fast',
+      ompProfile: 'work',
+      extraArgs: ['--foo', 'bar']
+    }
+  };
+  const ompInit = buildInvocation({ agentEntry: ompEntry, promptText: 'hi', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'workspace-write', isResume: false });
+  assert.equal(ompInit.stdinText, null);
+  assert.match(ompInit.sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.equal(ompInit.args[0], '-p');
+  assert.ok(ompInit.args.includes('--mode'));
+  assert.ok(ompInit.args.includes('json'));
+  assert.ok(ompInit.args.includes('--no-pty'));
+  assert.ok(ompInit.args.includes('--session-id'));
+  assert.ok(ompInit.args.includes(ompInit.sessionId));
+  assert.ok(ompInit.args.includes('--auto-approve'));
+  assert.ok(ompInit.args.includes('--provider'));
+  assert.ok(ompInit.args.includes('openai'));
+  assert.ok(ompInit.args.includes('--model'));
+  assert.ok(ompInit.args.includes('gpt-5'));
+  assert.ok(ompInit.args.includes('--thinking'));
+  assert.ok(ompInit.args.includes('high'));
+  assert.ok(ompInit.args.includes('--preset'));
+  assert.ok(ompInit.args.includes('fast'));
+  assert.ok(ompInit.args.includes('--profile'));
+  assert.ok(ompInit.args.includes('work'));
+  assert.ok(ompInit.args.includes('--foo'));
+  assert.ok(ompInit.args.includes('bar'));
+  assert.ok(ompInit.args.includes('@/tmp/prompt.md'));
+  assert.ok(!ompInit.args.includes('--approve'));
+  assert.ok(!ompInit.args.includes('--exclude-tools'));
+  assert.ok(!ompInit.args.includes('--'));
+  assert.equal(ompInit.args[ompInit.args.length - 2], '@/tmp/prompt.md');
+
+  const ompResume = buildInvocation({
+    agentEntry: ompEntry,
+    promptText: 'fix',
+    promptFile,
+    lastMessageFile: lastMsgFile,
+    cwd: '/ws',
+    permissionMode: 'danger-full-access',
+    isResume: true,
+    sessionId: ompInit.sessionId.toUpperCase()
+  });
+  assert.equal(ompResume.sessionId, ompInit.sessionId);
+  assert.ok(ompResume.args.includes(ompInit.sessionId));
+  assert.ok(ompResume.args.includes('--approval-mode'));
+  assert.ok(ompResume.args.includes('yolo'));
+  assert.ok(!ompResume.args.includes('--auto-approve'));
 
   // codex initial vs resume (codex exec resume must NOT receive -s or -C)
   const codexEntry = { id: 'codex', adapter: 'codex', profile: { model: 'gpt-5.4' } };
@@ -244,6 +337,15 @@ test('parseAdapterOutput extracts sessionId and lastMessage for JSONL and JSON o
   const parsedAgy = parseAdapterOutput({ adapter: 'agy', stdout: agyOut });
   assert.equal(parsedAgy.sessionId, 'agy-conv-9');
   assert.equal(parsedAgy.lastMessage, 'Dispatched cleanly');
+
+  const ompOut = [
+    JSON.stringify({ type: 'session', version: 3, id: 'omp-sess-1' }),
+    JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Working on it' }] } }),
+    JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'OMP done' }] }] })
+  ].join('\n');
+  const parsedOmp = parseAdapterOutput({ adapter: 'omp', stdout: ompOut });
+  assert.equal(parsedOmp.sessionId, 'omp-sess-1');
+  assert.equal(parsedOmp.lastMessage, 'OMP done');
 });
 
 test('extractLiveEvents formats streaming events across codex, pi, claude/agy, opencode, and custom adapters', () => {
@@ -272,6 +374,32 @@ test('extractLiveEvents formats streaming events across codex, pi, claude/agy, o
   }));
   assert.equal(piTool[0].kind, 'tool');
   assert.match(piTool[0].text, /edit.*src\/index\.ts/);
+
+  const ompSession = extractLiveEvents('omp', JSON.stringify({ type: 'session', version: 3, id: 'omp-sess-1' }));
+  assert.deepEqual(ompSession, []);
+  const ompStart = extractLiveEvents('omp', JSON.stringify({ type: 'agent_start' }));
+  assert.equal(ompStart[0].kind, 'start');
+  const ompTool = extractLiveEvents('omp', JSON.stringify({
+    type: 'tool_execution_start',
+    toolName: 'bash',
+    args: { command: 'npm test' }
+  }));
+  assert.equal(ompTool[0].kind, 'tool');
+  assert.match(ompTool[0].text, /bash.*npm test/);
+  const ompToolErr = extractLiveEvents('omp', JSON.stringify({
+    type: 'tool_execution_end',
+    toolName: 'bash',
+    isError: true,
+    result: { content: [{ type: 'text', text: 'command failed' }] }
+  }));
+  assert.equal(ompToolErr[0].kind, 'error');
+  assert.match(ompToolErr[0].text, /bash.*command failed/);
+  const ompMessage = extractLiveEvents('omp', JSON.stringify({
+    type: 'message_end',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'All done' }] }
+  }));
+  assert.equal(ompMessage[0].kind, 'message');
+  assert.match(ompMessage[0].text, /All done/);
 
   const claudeBlocks = extractLiveEvents('claude', JSON.stringify({
     type: 'assistant',
@@ -557,9 +685,33 @@ test('multi-agent detection, --agent filtering, and safe fenced-block / standalo
   const explicit = parseArgs(['--agent', 'codex,opencode'], { homeDir, cwd: wsDir });
   assert.deepEqual(explicit.selectedAgents, ['codex', 'opencode']);
   const allTargets = parseArgs(['--agent', 'all'], { homeDir, cwd: wsDir });
-  assert.equal(allTargets.selectedAgents.length, 7);
+  assert.equal(allTargets.selectedAgents.length, 10);
   assert.throws(() => parseArgs(['--agent', 'unknown-agent'], { homeDir, cwd: wsDir }), /Unknown agent target/);
   assert.throws(() => parseArgs(['--target', tmp, '--agent', 'claude'], { homeDir, cwd: wsDir }), /Cannot specify both/);
+
+  // omp host target detection and global/workspace path resolution
+  fs.mkdirSync(path.join(homeDir, '.omp'), { recursive: true });
+  assert.ok(detectHostAgents(homeDir).includes('omp'));
+  const ompGlobal = parseArgs(['--agent', 'omp'], { homeDir, cwd: wsDir });
+  assert.equal(ompGlobal.scope, 'global');
+  assert.deepEqual(
+    ompGlobal.skillTargets.map((t) => t.targetDir),
+    [path.join(homeDir, '.omp', 'agent', 'skills', 'agent-dispatch')]
+  );
+  assert.deepEqual(
+    ompGlobal.ruleTargets.map((r) => r.rulePath),
+    [path.join(homeDir, '.omp', 'agent', 'AGENTS.md')]
+  );
+  const ompProject = parseArgs(['--workspace', wsDir, '--agent', 'omp'], { homeDir, cwd: wsDir });
+  assert.equal(ompProject.scope, 'workspace');
+  assert.deepEqual(
+    ompProject.skillTargets.map((t) => t.targetDir),
+    [path.join(wsDir, '.omp', 'skills', 'agent-dispatch')]
+  );
+  assert.deepEqual(
+    ompProject.ruleTargets.map((r) => r.rulePath),
+    [path.join(wsDir, 'AGENTS.md')]
+  );
 
   // Shared instruction file (CLAUDE.md) preserves existing user content before and after block
   const claudeMd = path.join(homeDir, '.claude', 'CLAUDE.md');
@@ -672,7 +824,7 @@ test('install CLI supports --workspace, --agent, --with-rule, post-install detec
   assert.equal(listRes.status, 0, `list-agents failed: ${listRes.stderr}`);
   const listPayload = JSON.parse(listRes.stdout);
   assert.equal(listPayload.ok, true);
-  assert.equal(listPayload.agents.length, 7);
+  assert.equal(listPayload.agents.length, 10);
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -1039,4 +1191,703 @@ console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-c' }));
     }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function createFakeCommand(binDir, name) {
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, `${name}.cmd`), '@echo off\r\n', 'utf8');
+  } else {
+    const filePath = path.join(binDir, name);
+    fs.writeFileSync(filePath, '#!/usr/bin/env sh\n', 'utf8');
+    fs.chmodSync(filePath, 0o755);
+  }
+}
+
+test('modular adapter registry exposes ordered builtins, handlers, and dispatch re-exports', () => {
+  const expectedIds = ['pi', 'omp', 'codex', 'claude', 'opencode', 'agy', 'copilot', 'qwen'];
+  assert.deepEqual(BUILTIN_ADAPTERS.map((a) => a.id), expectedIds);
+  assert.deepEqual(DISPATCH_BUILTIN_ADAPTERS, BUILTIN_ADAPTERS);
+  assert.ok(ADAPTER_MAP instanceof Map);
+  for (const id of [...expectedIds, 'custom']) {
+    const handler = ADAPTER_MAP.get(id);
+    assert.ok(handler, `missing adapter handler for ${id}`);
+    assert.equal(typeof handler.buildInvocation, 'function');
+    assert.equal(typeof handler.parseAdapterOutput, 'function');
+    assert.equal(typeof handler.extractLiveEvents, 'function');
+  }
+  assert.equal(ADAPTER_MAP.get('copilot').command, 'copilot');
+  assert.equal(ADAPTER_MAP.get('qwen').command, 'qwen');
+  assert.equal(ADAPTER_MAP.get('copilot').supportsResume, true);
+  assert.equal(ADAPTER_MAP.get('qwen').supportsResume, true);
+});
+
+test('detectAgents resolves copilot and qwen builtins/profiles and respects hideBuiltins', () => {
+  const tmp = makeTempDir('aw-detect-new-');
+  const binDir = path.join(tmp, 'bin');
+  const homeDir = path.join(tmp, 'home');
+  const wsDir = path.join(tmp, 'workspace');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.agents'), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, '.agents'), { recursive: true });
+
+  const missing = detectAgents({ cwd: wsDir, homeDir, envPath: binDir });
+  for (const id of ['copilot', 'qwen']) {
+    const entry = missing.unavailable.find((u) => u.id === id);
+    assert.ok(entry, `${id} should be unavailable when not on PATH`);
+    assert.equal(entry.kind, 'builtin');
+    assert.equal(entry.reason, 'Command not found on PATH');
+  }
+
+  createFakeCommand(binDir, 'copilot');
+  createFakeCommand(binDir, 'qwen');
+
+  const detected = detectAgents({ cwd: wsDir, homeDir, envPath: binDir });
+  const copilotBuiltin = detected.agents.find((a) => a.id === 'copilot');
+  assert.ok(copilotBuiltin);
+  assert.equal(copilotBuiltin.kind, 'builtin');
+  assert.equal(copilotBuiltin.adapter, 'copilot');
+  assert.equal(copilotBuiltin.supportsResume, true);
+  const qwenBuiltin = detected.agents.find((a) => a.id === 'qwen');
+  assert.ok(qwenBuiltin);
+  assert.equal(qwenBuiltin.kind, 'builtin');
+  assert.equal(qwenBuiltin.adapter, 'qwen');
+  assert.equal(qwenBuiltin.supportsResume, true);
+
+  const cfgPath = path.join(wsDir, '.agents', 'agent-dispatch.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      profiles: {
+        'copilot-fast': { adapter: 'copilot', label: 'copilot (fast)', model: 'gpt-5', agent: 'coder' },
+        'qwen-edit': { adapter: 'qwen', label: 'qwen (edit)', model: 'qwen3-coder-plus' }
+      }
+    }),
+    'utf8'
+  );
+  const withProfiles = detectAgents({ cwd: wsDir, homeDir, envPath: binDir });
+  const copilotProfile = withProfiles.agents.find((a) => a.id === 'copilot-fast');
+  assert.ok(copilotProfile);
+  assert.equal(copilotProfile.kind, 'profile');
+  assert.equal(copilotProfile.adapter, 'copilot');
+  assert.equal(copilotProfile.profile.agent, 'coder');
+  const qwenProfile = withProfiles.agents.find((a) => a.id === 'qwen-edit');
+  assert.ok(qwenProfile);
+  assert.equal(qwenProfile.kind, 'profile');
+  assert.equal(qwenProfile.adapter, 'qwen');
+  assert.equal(qwenProfile.profile.model, 'qwen3-coder-plus');
+
+  fs.writeFileSync(cfgPath, JSON.stringify({ defaults: { hideBuiltins: ['copilot', 'qwen'] } }), 'utf8');
+  const hidden = detectAgents({ cwd: wsDir, homeDir, envPath: binDir });
+  for (const id of ['copilot', 'qwen']) {
+    assert.ok(!hidden.agents.some((a) => a.id === id), `hidden ${id} should not be available`);
+    assert.ok(!hidden.unavailable.some((u) => u.id === id), `hidden ${id} should not be unavailable`);
+  }
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('buildInvocation generates least-privilege flags, resume args, and oversized prompt fallback for copilot and qwen', () => {
+  const promptFile = '/tmp/brief.md';
+  const lastMessageFile = '/tmp/last.txt';
+
+  const copilotEntry = {
+    id: 'copilot-fast',
+    adapter: 'copilot',
+    profile: { model: 'gpt-5', agent: 'coder', extraArgs: ['--allow-tool', 'shell'] }
+  };
+  const copilotInit = buildInvocation({
+    agentEntry: copilotEntry,
+    promptText: 'hi',
+    promptFile,
+    lastMessageFile,
+    cwd: '/ws',
+    permissionMode: 'workspace-write',
+    isResume: false
+  });
+  assert.equal(copilotInit.stdinText, null);
+  assert.equal(copilotInit.sessionId, null);
+  assert.equal(copilotInit.usesLastMessageFile, false);
+  assert.deepEqual(copilotInit.args, [
+    '--output-format', 'json', '--autopilot', '--allow-tool', 'write',
+    '--model', 'gpt-5', '--agent', 'coder', '--allow-tool', 'shell', '-p', 'hi'
+  ]);
+
+  const copilotResume = buildInvocation({
+    agentEntry: { id: 'copilot', adapter: 'copilot', profile: {} },
+    promptText: 'fix',
+    promptFile,
+    lastMessageFile,
+    cwd: '/ws',
+    permissionMode: 'danger-full-access',
+    isResume: true,
+    sessionId: 'cp-sess-9'
+  });
+  assert.equal(copilotResume.stdinText, null);
+  assert.equal(copilotResume.sessionId, 'cp-sess-9');
+  assert.deepEqual(copilotResume.args, [
+    '--output-format', 'json', '--autopilot', '--yolo',
+    '--resume', 'cp-sess-9', '-p', 'fix'
+  ]);
+
+  const hugePrompt = 'x'.repeat(16001);
+  const copilotHuge = buildInvocation({
+    agentEntry: { id: 'copilot', adapter: 'copilot', profile: {} },
+    promptText: hugePrompt,
+    promptFile: '/tmp/huge-brief.md',
+    lastMessageFile,
+    cwd: '/ws',
+    permissionMode: 'workspace-write',
+    isResume: false
+  });
+  assert.equal(copilotHuge.args[copilotHuge.args.length - 2], '-p');
+  assert.equal(
+    copilotHuge.args[copilotHuge.args.length - 1],
+    'Read and execute all instructions in "/tmp/huge-brief.md" and verify your changes.'
+  );
+  const exactPrompt = 'y'.repeat(16000);
+  const copilotExact = buildInvocation({
+    agentEntry: { id: 'copilot', adapter: 'copilot', profile: {} },
+    promptText: exactPrompt,
+    promptFile,
+    lastMessageFile,
+    cwd: '/ws',
+    permissionMode: 'workspace-write',
+    isResume: false
+  });
+  assert.equal(copilotExact.args[copilotExact.args.length - 1], exactPrompt);
+
+  const qwenEntry = {
+    id: 'qwen-edit',
+    adapter: 'qwen',
+    profile: { model: 'qwen3-coder-plus', extraArgs: ['--foo', 'bar'] }
+  };
+  const qwenInit = buildInvocation({
+    agentEntry: qwenEntry,
+    promptText: 'hi',
+    promptFile,
+    lastMessageFile,
+    cwd: '/ws',
+    permissionMode: 'workspace-write',
+    isResume: false
+  });
+  assert.equal(qwenInit.stdinText, null);
+  assert.equal(qwenInit.sessionId, null);
+  assert.equal(qwenInit.usesLastMessageFile, false);
+  assert.deepEqual(qwenInit.args, [
+    '--output-format', 'stream-json', '--approval-mode', 'auto-edit',
+    '-m', 'qwen3-coder-plus', '--foo', 'bar', '-p', 'hi'
+  ]);
+
+  const qwenResume = buildInvocation({
+    agentEntry: { id: 'qwen', adapter: 'qwen', profile: {} },
+    promptText: 'fix',
+    promptFile,
+    lastMessageFile,
+    cwd: '/ws',
+    permissionMode: 'danger-full-access',
+    isResume: true,
+    sessionId: 'qw-sess-7'
+  });
+  assert.equal(qwenResume.stdinText, null);
+  assert.equal(qwenResume.sessionId, 'qw-sess-7');
+  assert.deepEqual(qwenResume.args, [
+    '--output-format', 'stream-json', '--yolo',
+    '--resume', 'qw-sess-7', '-p', 'fix'
+  ]);
+
+  const qwenHuge = buildInvocation({
+    agentEntry: { id: 'qwen', adapter: 'qwen', profile: {} },
+    promptText: hugePrompt,
+    promptFile: '/tmp/huge-brief.md',
+    lastMessageFile,
+    cwd: '/ws',
+    permissionMode: 'workspace-write',
+    isResume: false
+  });
+  assert.equal(qwenHuge.args[qwenHuge.args.length - 2], '-p');
+  assert.equal(
+    qwenHuge.args[qwenHuge.args.length - 1],
+    'Read and execute all instructions in "/tmp/huge-brief.md" and verify your changes.'
+  );
+});
+
+test('parseAdapterOutput extracts sessionId and lastMessage for copilot and qwen output formats', () => {
+  const copilotOut = [
+    JSON.stringify({ type: 'session.start', sessionId: 'cp-sess-1' }),
+    JSON.stringify({ type: 'tool.execution_start', data: { toolName: 'edit', arguments: { path: 'src/a.ts' } } }),
+    JSON.stringify({ type: 'tool.execution_complete', data: { toolName: 'edit', success: true } }),
+    JSON.stringify({ type: 'assistant.message', data: { content: 'Working on it' } }),
+    JSON.stringify({ type: 'result', result: 'Copilot done' })
+  ].join('\n');
+  const parsedCopilot = parseAdapterOutput({ adapter: 'copilot', stdout: copilotOut });
+  assert.equal(parsedCopilot.sessionId, 'cp-sess-1');
+  assert.equal(parsedCopilot.lastMessage, 'Copilot done');
+
+  const copilotMsgOnly = [
+    JSON.stringify({ type: 'session.start', session_id: 'cp-sess-2' }),
+    JSON.stringify({ type: 'assistant.message', data: { content: 'Only message' } })
+  ].join('\n');
+  const parsedCopilotMsg = parseAdapterOutput({ adapter: 'copilot', stdout: copilotMsgOnly });
+  assert.equal(parsedCopilotMsg.sessionId, 'cp-sess-2');
+  assert.equal(parsedCopilotMsg.lastMessage, 'Only message');
+
+  const qwenClaudeOut = [
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: 'qw-claude-1' }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working...' }] } }),
+    JSON.stringify({ type: 'result', result: 'Qwen claude done' })
+  ].join('\n');
+  const parsedQwenClaude = parseAdapterOutput({ adapter: 'qwen', stdout: qwenClaudeOut });
+  assert.equal(parsedQwenClaude.sessionId, 'qw-claude-1');
+  assert.equal(parsedQwenClaude.lastMessage, 'Qwen claude done');
+
+  const qwenGeminiOut = [
+    JSON.stringify({ type: 'init', session_id: 'qw-gem-2' }),
+    JSON.stringify({ type: 'message', role: 'assistant', delta: true, content: 'Hel' }),
+    JSON.stringify({ type: 'message', role: 'assistant', delta: true, content: 'lo' }),
+    JSON.stringify({ type: 'result', payload: { response: 'Qwen gemini done' } })
+  ].join('\n');
+  const parsedQwenGemini = parseAdapterOutput({ adapter: 'qwen', stdout: qwenGeminiOut });
+  assert.equal(parsedQwenGemini.sessionId, 'qw-gem-2');
+  assert.equal(parsedQwenGemini.lastMessage, 'Qwen gemini done');
+
+  const qwenDeltaOnly = [
+    JSON.stringify({ type: 'init', session_id: 'qw-delta' }),
+    JSON.stringify({ type: 'message', role: 'assistant', delta: true, content: 'Part ' }),
+    JSON.stringify({ type: 'message', role: 'assistant', delta: true, content: 'two' })
+  ].join('\n');
+  const parsedQwenDelta = parseAdapterOutput({ adapter: 'qwen', stdout: qwenDeltaOnly });
+  assert.equal(parsedQwenDelta.sessionId, 'qw-delta');
+  assert.equal(parsedQwenDelta.lastMessage, 'Part two');
+
+  const qwenSingle = parseAdapterOutput({
+    adapter: 'qwen',
+    stdout: JSON.stringify({ type: 'result', session_id: 'qw-single', result: 'single done' })
+  });
+  assert.equal(qwenSingle.sessionId, 'qw-single');
+  assert.equal(qwenSingle.lastMessage, 'single done');
+});
+
+test('extractLiveEvents formats streaming events for copilot and qwen', () => {
+  const cpStart = extractLiveEvents('copilot', JSON.stringify({ type: 'session.start', sessionId: 'cp-live-1' }));
+  assert.equal(cpStart[0].kind, 'start');
+  assert.match(cpStart[0].text, /cp-live-1/);
+
+  const cpReason = extractLiveEvents('copilot', JSON.stringify({
+    type: 'assistant.reasoning',
+    data: { content: 'Planning edits' }
+  }));
+  assert.equal(cpReason[0].kind, 'thinking');
+  assert.match(cpReason[0].text, /Planning edits/);
+
+  const cpTool = extractLiveEvents('copilot', JSON.stringify({
+    type: 'tool.execution_start',
+    data: { toolName: 'edit', arguments: { path: 'src/app.js' } }
+  }));
+  assert.equal(cpTool[0].kind, 'tool');
+  assert.match(cpTool[0].text, /edit.*src\/app\.js/);
+
+  const cpToolFail = extractLiveEvents('copilot', JSON.stringify({
+    type: 'tool.execution_complete',
+    data: { toolName: 'bash', success: false, error: 'command failed' }
+  }));
+  assert.equal(cpToolFail[0].kind, 'error');
+  assert.match(cpToolFail[0].text, /bash.*command failed/);
+
+  const cpMsg = extractLiveEvents('copilot', JSON.stringify({
+    type: 'assistant.message',
+    data: { content: 'All done' }
+  }));
+  assert.equal(cpMsg[0].kind, 'message');
+  assert.match(cpMsg[0].text, /All done/);
+
+  const cpErr = extractLiveEvents('copilot', JSON.stringify({
+    type: 'session.error',
+    data: { message: 'auth failed' }
+  }));
+  assert.equal(cpErr[0].kind, 'error');
+  assert.match(cpErr[0].text, /auth failed/);
+
+  const cpRes = extractLiveEvents('copilot', JSON.stringify({
+    type: 'result',
+    result: 'Copilot finished'
+  }));
+  assert.equal(cpRes[0].kind, 'message');
+  assert.match(cpRes[0].text, /Copilot finished/);
+
+  const qwInit = extractLiveEvents('qwen', JSON.stringify({ type: 'init', session_id: 'qw-live-1' }));
+  assert.equal(qwInit[0].kind, 'start');
+  assert.match(qwInit[0].text, /qw-live-1/);
+
+  const qwSysInit = extractLiveEvents('qwen', JSON.stringify({
+    type: 'system',
+    subtype: 'init',
+    session_id: 'qw-live-2'
+  }));
+  assert.equal(qwSysInit[0].kind, 'start');
+  assert.match(qwSysInit[0].text, /qw-live-2/);
+
+  const qwBlocks = extractLiveEvents('qwen', JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'thinking', thinking: 'Checking edge cases' },
+        { type: 'tool_use', name: 'Bash', input: { command: 'npm test' } },
+        { type: 'text', text: 'Updated parser' }
+      ]
+    }
+  }));
+  assert.deepEqual(qwBlocks.map((e) => e.kind), ['thinking', 'tool', 'message']);
+  assert.match(qwBlocks[1].text, /Bash.*npm test/);
+
+  const qwTool = extractLiveEvents('qwen', JSON.stringify({
+    type: 'tool_use',
+    tool_name: 'read_file',
+    parameters: { path: 'src/index.ts' }
+  }));
+  assert.equal(qwTool[0].kind, 'tool');
+  assert.match(qwTool[0].text, /read_file.*src\/index\.ts/);
+
+  const qwToolErr = extractLiveEvents('qwen', JSON.stringify({
+    type: 'tool_result',
+    status: 'error',
+    content: 'permission denied'
+  }));
+  assert.equal(qwToolErr[0].kind, 'error');
+  assert.match(qwToolErr[0].text, /permission denied/);
+
+  const qwRes = extractLiveEvents('qwen', JSON.stringify({
+    type: 'result',
+    result: 'Qwen finished'
+  }));
+  assert.equal(qwRes[0].kind, 'message');
+  assert.match(qwRes[0].text, /Qwen finished/);
+
+  const qwResErr = extractLiveEvents('qwen', JSON.stringify({
+    type: 'result',
+    is_error: true,
+    error: 'qwen failed'
+  }));
+  assert.equal(qwResErr[0].kind, 'error');
+  assert.match(qwResErr[0].text, /qwen failed/);
+});
+
+test('mock copilot CLI end-to-end supports runWorker, live progress, and --resume-run', async () => {
+  const tmp = makeTempDir('aw-copilot-e2e-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'copilot',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const resumeIdx = args.indexOf('--resume');
+const resumeId = resumeIdx !== -1 ? args[resumeIdx + 1] : null;
+const pIdx = args.indexOf('-p');
+const prompt = pIdx !== -1 ? args[pIdx + 1] : '';
+const sessionId = resumeId || 'mock-copilot-sess-1';
+
+console.log(JSON.stringify({ type: 'session.start', sessionId }));
+console.log(JSON.stringify({ type: 'assistant.reasoning', data: { content: 'Planning copilot edit' } }));
+console.log(JSON.stringify({ type: 'tool.execution_start', data: { toolName: 'edit', arguments: { path: 'tracked.txt' } } }));
+
+if (!resumeId) {
+  fs.writeFileSync(path.join(process.cwd(), 'tracked.txt'), 'copilot-round1:' + prompt.trim() + '\\n', 'utf8');
+  fs.writeFileSync(path.join(process.cwd(), 'copilot-new.txt'), 'new\\n', 'utf8');
+  console.log(JSON.stringify({ type: 'tool.execution_complete', data: { toolName: 'edit', success: true } }));
+  console.log(JSON.stringify({ type: 'assistant.message', data: { content: 'copilot round1' } }));
+  console.log(JSON.stringify({ type: 'result', sessionId, result: 'copilot round 1 complete' }));
+} else {
+  fs.appendFileSync(path.join(process.cwd(), 'tracked.txt'), 'copilot-round2:' + resumeId + ':' + prompt.trim() + '\\n', 'utf8');
+  console.log(JSON.stringify({ type: 'tool.execution_complete', data: { toolName: 'edit', success: true } }));
+  console.log(JSON.stringify({ type: 'assistant.message', data: { content: 'copilot round2' } }));
+  console.log(JSON.stringify({ type: 'result', sessionId, result: 'copilot round 2 complete' }));
+}
+`
+  );
+
+  const prevRunDirEnv = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    const liveEvents = [];
+    const r1 = await runWorker({
+      agentId: 'copilot',
+      cwd: repoDir,
+      promptText: 'copilot round1 prompt',
+      homeDir,
+      envPath: binDir,
+      onProgress: (entry) => liveEvents.push(entry)
+    });
+
+    assert.equal(r1.ok, true);
+    assert.equal(r1.round, 1);
+    assert.equal(r1.sessionId, 'mock-copilot-sess-1');
+    assert.equal(r1.lastMessage, 'copilot round 1 complete');
+    assert.deepEqual(r1.changedFiles, ['tracked.txt']);
+    assert.deepEqual(r1.newUntrackedFiles, ['copilot-new.txt']);
+    assert.ok(liveEvents.some((e) => e.kind === 'start'));
+    assert.ok(liveEvents.some((e) => e.kind === 'thinking'));
+    assert.ok(liveEvents.some((e) => e.kind === 'tool' && e.text.includes('tracked.txt')));
+    assert.ok(liveEvents.some((e) => e.kind === 'message' && e.text.includes('copilot round1')));
+    assert.ok(r1.activityLog.some((e) => e.kind === 'tool'));
+    const progressText = fs.readFileSync(r1.artifacts.progressLog, 'utf8');
+    assert.match(progressText, /🚀 会话已启动 \(mock-copilot-sess-1\)/);
+    assert.match(progressText, /🔧 工具 edit: tracked\.txt/);
+
+    const liveEvents2 = [];
+    const r2 = await runWorker({
+      agentId: 'copilot',
+      cwd: repoDir,
+      promptText: 'copilot round2 prompt',
+      resumeRunId: r1.runId,
+      homeDir,
+      envPath: binDir,
+      onProgress: (entry) => liveEvents2.push(entry)
+    });
+
+    assert.equal(r2.ok, true);
+    assert.equal(r2.round, 2);
+    assert.equal(r2.sessionId, 'mock-copilot-sess-1');
+    assert.equal(r2.lastMessage, 'copilot round 2 complete');
+    assert.ok(liveEvents2.some((e) => e.kind === 'tool'));
+    assert.match(
+      fs.readFileSync(path.join(repoDir, 'tracked.txt'), 'utf8'),
+      /copilot-round2:mock-copilot-sess-1:copilot round2 prompt/
+    );
+  } finally {
+    if (prevRunDirEnv === undefined) {
+      delete process.env.AGENT_DISPATCH_RUN_DIR;
+    } else {
+      process.env.AGENT_DISPATCH_RUN_DIR = prevRunDirEnv;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('mock qwen CLI end-to-end supports runWorker, live progress, and --resume-run', async () => {
+  const tmp = makeTempDir('aw-qwen-e2e-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'qwen',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const resumeIdx = args.indexOf('--resume');
+const resumeId = resumeIdx !== -1 ? args[resumeIdx + 1] : null;
+const pIdx = args.indexOf('-p');
+const prompt = pIdx !== -1 ? args[pIdx + 1] : '';
+const sessionId = resumeId || 'mock-qwen-sess-1';
+
+if (!resumeId) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sessionId }));
+  console.log(JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'thinking', thinking: 'Planning qwen edit' },
+        { type: 'tool_use', name: 'edit', input: { path: 'tracked.txt' } },
+        { type: 'text', text: 'Applying qwen edit' }
+      ]
+    }
+  }));
+  fs.writeFileSync(path.join(process.cwd(), 'tracked.txt'), 'qwen-round1:' + prompt.trim() + '\\n', 'utf8');
+  fs.writeFileSync(path.join(process.cwd(), 'qwen-new.txt'), 'new\\n', 'utf8');
+  console.log(JSON.stringify({ type: 'result', session_id: sessionId, result: 'qwen round 1 complete' }));
+} else {
+  console.log(JSON.stringify({ type: 'init', session_id: sessionId }));
+  console.log(JSON.stringify({ type: 'message', role: 'assistant', delta: true, content: 'qwen ' }));
+  console.log(JSON.stringify({ type: 'message', role: 'assistant', delta: true, content: 'round2' }));
+  fs.appendFileSync(path.join(process.cwd(), 'tracked.txt'), 'qwen-round2:' + resumeId + ':' + prompt.trim() + '\\n', 'utf8');
+  console.log(JSON.stringify({ type: 'result', payload: { response: 'qwen round 2 complete' } }));
+}
+`
+  );
+
+  const prevRunDirEnv = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    const liveEvents = [];
+    const r1 = await runWorker({
+      agentId: 'qwen',
+      cwd: repoDir,
+      promptText: 'qwen round1 prompt',
+      homeDir,
+      envPath: binDir,
+      onProgress: (entry) => liveEvents.push(entry)
+    });
+
+    assert.equal(r1.ok, true);
+    assert.equal(r1.round, 1);
+    assert.equal(r1.sessionId, 'mock-qwen-sess-1');
+    assert.equal(r1.lastMessage, 'qwen round 1 complete');
+    assert.deepEqual(r1.changedFiles, ['tracked.txt']);
+    assert.deepEqual(r1.newUntrackedFiles, ['qwen-new.txt']);
+    assert.ok(liveEvents.some((e) => e.kind === 'start'));
+    assert.ok(liveEvents.some((e) => e.kind === 'thinking'));
+    assert.ok(liveEvents.some((e) => e.kind === 'tool' && e.text.includes('edit')));
+    assert.ok(liveEvents.some((e) => e.kind === 'message' && e.text.includes('Applying qwen edit')));
+    assert.ok(r1.activityLog.some((e) => e.kind === 'tool'));
+    const progressText = fs.readFileSync(r1.artifacts.progressLog, 'utf8');
+    assert.match(progressText, /🚀 会话已启动 \(mock-qwen-sess-1\)/);
+    assert.match(progressText, /🔧 工具 edit: tracked\.txt/);
+
+    const liveEvents2 = [];
+    const r2 = await runWorker({
+      agentId: 'qwen',
+      cwd: repoDir,
+      promptText: 'qwen round2 prompt',
+      resumeRunId: r1.runId,
+      homeDir,
+      envPath: binDir,
+      onProgress: (entry) => liveEvents2.push(entry)
+    });
+
+    assert.equal(r2.ok, true);
+    assert.equal(r2.round, 2);
+    assert.equal(r2.sessionId, 'mock-qwen-sess-1');
+    assert.equal(r2.lastMessage, 'qwen round 2 complete');
+    assert.ok(liveEvents2.some((e) => e.kind === 'message' && e.text.includes('round2')));
+    assert.match(
+      fs.readFileSync(path.join(repoDir, 'tracked.txt'), 'utf8'),
+      /qwen-round2:mock-qwen-sess-1:qwen round2 prompt/
+    );
+  } finally {
+    if (prevRunDirEnv === undefined) {
+      delete process.env.AGENT_DISPATCH_RUN_DIR;
+    } else {
+      process.env.AGENT_DISPATCH_RUN_DIR = prevRunDirEnv;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('installer supports copilot and qwen host targets, rules, and standalone adapter copies', () => {
+  const tmp = makeTempDir('aw-copilot-qwen-install-');
+  const homeDir = path.join(tmp, 'home');
+  const wsDir = path.join(tmp, 'project');
+  fs.mkdirSync(path.join(homeDir, '.copilot'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.qwen'), { recursive: true });
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  const detected = detectHostAgents(homeDir);
+  assert.ok(detected.includes('agents'));
+  assert.ok(detected.includes('copilot'));
+  assert.ok(detected.includes('qwen'));
+
+  const globalPlan = parseArgs(['--agent', 'copilot,qwen', '--with-rule'], { homeDir, cwd: wsDir });
+  assert.equal(globalPlan.scope, 'global');
+  assert.deepEqual(globalPlan.selectedAgents, ['copilot', 'qwen']);
+  assert.deepEqual(
+    globalPlan.skillTargets.map((t) => t.targetDir),
+    [
+      path.join(homeDir, '.copilot', 'skills', 'agent-dispatch'),
+      path.join(homeDir, '.qwen', 'skills', 'agent-dispatch')
+    ]
+  );
+  assert.deepEqual(
+    globalPlan.ruleTargets.map((r) => r.rulePath),
+    [
+      path.join(homeDir, '.copilot', 'copilot-instructions.md'),
+      path.join(homeDir, '.qwen', 'QWEN.md')
+    ]
+  );
+
+  const projectPlan = parseArgs(['--workspace', wsDir, '--agent', 'copilot,qwen', '--with-rule'], {
+    homeDir,
+    cwd: wsDir
+  });
+  assert.equal(projectPlan.scope, 'workspace');
+  assert.deepEqual(
+    projectPlan.skillTargets.map((t) => t.targetDir),
+    [
+      path.join(wsDir, '.github', 'skills', 'agent-dispatch'),
+      path.join(wsDir, '.qwen', 'skills', 'agent-dispatch')
+    ]
+  );
+  assert.deepEqual(
+    projectPlan.ruleTargets.map((r) => r.rulePath),
+    [
+      path.join(wsDir, '.github', 'copilot-instructions.md'),
+      path.join(wsDir, 'QWEN.md')
+    ]
+  );
+
+  const skillDir = path.join(wsDir, '.qwen', 'skills', 'agent-dispatch');
+  const installed = installSkill({ targetDir: skillDir });
+  assert.equal(installed.action, 'installed');
+  for (const rel of [
+    'scripts/dispatch.mjs',
+    'scripts/adapters/index.mjs',
+    'scripts/adapters/shared.mjs',
+    'scripts/adapters/copilot.mjs',
+    'scripts/adapters/qwen.mjs'
+  ]) {
+    assert.ok(fs.existsSync(path.join(skillDir, rel)), `installed skill should include ${rel}`);
+  }
+
+  const detectRes = spawnSync(
+    process.execPath,
+    [path.join(skillDir, 'scripts', 'dispatch.mjs'), 'detect', '--cwd', wsDir],
+    { encoding: 'utf8', windowsHide: true }
+  );
+  assert.equal(detectRes.status, 0, `installed dispatch.mjs failed: ${detectRes.stderr}`);
+  const detectPayload = JSON.parse(detectRes.stdout);
+  assert.ok(Array.isArray(detectPayload.agents));
+  assert.ok(detectPayload.unavailable.some((u) => u.id === 'copilot'));
+  assert.ok(detectPayload.unavailable.some((u) => u.id === 'qwen'));
+
+  const copilotRule = path.join(homeDir, '.copilot', 'copilot-instructions.md');
+  fs.writeFileSync(copilotRule, '# Team Copilot Rules\nKeep PRs small.\n', 'utf8');
+  assert.equal(
+    installRule({ rulePath: copilotRule, kind: 'block', content: MANAGED_RULE_BLOCK }).action,
+    'installed'
+  );
+  assert.match(
+    fs.readFileSync(copilotRule, 'utf8'),
+    /^# Team Copilot Rules\nKeep PRs small\.\n\n<!-- agent-dispatch:start -->/
+  );
+  assert.equal(
+    installRule({ rulePath: copilotRule, kind: 'block', content: MANAGED_RULE_BLOCK }).action,
+    'already-configured'
+  );
+  const removedCopilot = uninstallRule({ rulePath: copilotRule, kind: 'block' });
+  assert.equal(removedCopilot.action, 'uninstalled');
+  assert.equal(removedCopilot.fileRemoved, false);
+  assert.equal(fs.readFileSync(copilotRule, 'utf8'), '# Team Copilot Rules\nKeep PRs small.\n');
+
+  const qwenRule = path.join(wsDir, 'QWEN.md');
+  assert.equal(
+    installRule({ rulePath: qwenRule, kind: 'block', content: MANAGED_RULE_BLOCK }).action,
+    'installed'
+  );
+  assert.equal(
+    installRule({ rulePath: qwenRule, kind: 'block', content: MANAGED_RULE_BLOCK }).action,
+    'already-configured'
+  );
+  const removedQwen = uninstallRule({ rulePath: qwenRule, kind: 'block' });
+  assert.equal(removedQwen.action, 'uninstalled');
+  assert.equal(removedQwen.fileRemoved, true);
+  assert.equal(fs.existsSync(qwenRule), false);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

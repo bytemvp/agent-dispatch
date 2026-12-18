@@ -35,11 +35,33 @@
       "model": "sonnet",
       "thinking": "high"
     },
+    "omp-preset": {
+      "adapter": "omp",
+      "label": "omp (preset: fast)",
+      "description": "omp with preset and named profile",
+      "model": "gpt-5",
+      "thinking": "high",
+      "preset": "fast",
+      "ompProfile": "work"
+    },
     "agy-high": {
       "adapter": "agy",
       "label": "agy (high effort)",
       "description": "Antigravity CLI with high reasoning effort",
       "effort": "high"
+    },
+    "copilot-write": {
+      "adapter": "copilot",
+      "label": "copilot (write-only)",
+      "description": "GitHub Copilot CLI with write-only tool permission",
+      "model": "gpt-5",
+      "agent": "coder"
+    },
+    "qwen-edit": {
+      "adapter": "qwen",
+      "label": "qwen (auto-edit)",
+      "description": "Qwen Code CLI with auto-edit approval mode",
+      "model": "qwen3-coder-plus"
     }
   },
   "customAgents": [
@@ -66,20 +88,22 @@
 - `parallelIsolation` (`"worktree" | "workspace"`, default `"worktree"`): Isolation mode for parallel `run-batch` (automatically falls back to `"workspace"` outside Git repositories). Newly created worktrees automatically mirror uncommitted changes from the main workspace so multi-wave tasks can build on previous waves without temporary commits.
 - `maxConcurrency` (`number`, default `3`): Maximum number of worker CLIs executed concurrently during `run-batch` (overridable via `--concurrency` or manifest `concurrency`).
 - `timeoutSeconds` (`number`, default `900`): Hard timeout per worker invocation.
-- `hideBuiltins` (`string[]`, default `[]`): Built-in agent IDs (`"pi"`, `"codex"`, `"claude"`, `"opencode"`, `"agy"`) to omit from the selector list.
+- `hideBuiltins` (`string[]`, default `[]`): Built-in agent IDs (`"pi"`, `"omp"`, `"codex"`, `"claude"`, `"opencode"`, `"agy"`, `"copilot"`, `"qwen"`) to omit from the selector list.
 
 ### `profiles`
 Map of `<profileId>` -> preset object. Each preset appears flat in the single-step executor selector whenever its base `adapter` command is installed on `PATH`. Set a profile value to `null` in a workspace config to remove a global profile.
-- `adapter` (`"pi" | "codex" | "claude" | "opencode" | "agy"`, required)
+- `adapter` (`"pi" | "omp" | "codex" | "claude" | "opencode" | "agy" | "copilot" | "qwen"`, required)
 - `label` (`string`, optional): Display label in the selector.
 - `description` (`string`, optional): Helper description.
-- `provider` (`string`, optional, `pi` only): Passed as `--provider`.
-- `model` (`string`, optional): Passed via the adapter's model flag.
-- `thinking` (`string`, optional, `pi` / `agy`): Passed as `--thinking` for `pi` (and falls back to `--effort` for `agy`).
+- `provider` (`string`, optional, `pi` / `omp`): Passed as `--provider`.
+- `model` (`string`, optional): Passed via the adapter's model flag (`--model` for `pi` / `omp` / `claude` / `agy` / `copilot`, `-m` for `codex` / `qwen`, `--model` for `opencode`).
+- `thinking` (`string`, optional, `pi` / `omp` / `agy`): Passed as `--thinking` for `pi` and `omp` (and falls back to `--effort` for `agy`).
+- `preset` (`string`, optional, `omp` only): Passed as `--preset`.
+- `ompProfile` (`string`, optional, `omp` only): Passed as `--profile`.
 - `effort` (`string`, optional, `agy` only): Passed as `--effort` (`none|low|medium|high|xhigh|max`).
-- `agent` (`string`, optional, `agy` only): Passed as `--agent`.
+- `agent` (`string`, optional, `agy` / `copilot`): Passed as `--agent`.
 - `permissionMode` (`string`, optional): Per-profile permission override.
-- `extraArgs` (`string[]`, optional): Additional CLI flags appended cleanly.
+- `extraArgs` (`string[]`, optional): Additional CLI flags appended cleanly (for `copilot`, use `["--allow-tool", "shell"]` if shell execution is needed beyond the default write-only permission).
 
 ### `customAgents`
 Array of custom CLI definitions merged by `id`.
