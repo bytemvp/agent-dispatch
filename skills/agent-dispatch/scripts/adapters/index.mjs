@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 
-import { piAdapter, ompAdapter } from './pi-family.mjs';
+import { piAdapter } from './pi.mjs';
+import { ompAdapter } from './omp.mjs';
 import { codexAdapter } from './codex.mjs';
-import { claudeAdapter, agyAdapter } from './claude-agy.mjs';
+import { claudeAdapter } from './claude.mjs';
 import { opencodeAdapter } from './opencode.mjs';
+import { agyAdapter } from './agy.mjs';
 import { copilotAdapter } from './copilot.mjs';
 import { qwenAdapter } from './qwen.mjs';
 import { customAdapter } from './custom.mjs';
