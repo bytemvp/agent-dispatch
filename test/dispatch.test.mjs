@@ -253,16 +253,20 @@ test('buildInvocation generates correct flags for all built-in adapters across i
   assert.equal(codexInit.args[0], 'exec');
   assert.ok(codexInit.args.includes('-s'));
   assert.ok(codexInit.args.includes('workspace-write'));
+  assert.ok(codexInit.args.includes('-c'));
+  assert.ok(codexInit.args.includes('approval_policy=never'));
 
   const codexResume = buildInvocation({ agentEntry: codexEntry, promptText: 'fix it', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'workspace-write', isResume: true, sessionId: 'thread-123' });
   assert.equal(codexResume.args[0], 'exec');
   assert.equal(codexResume.args[1], 'resume');
   assert.ok(!codexResume.args.includes('-s'), 'codex exec resume must not receive -s');
   assert.ok(!codexResume.args.includes('-C'), 'codex exec resume must not receive -C');
+  assert.ok(codexResume.args.includes('approval_policy=never'));
   assert.ok(codexResume.args.includes('thread-123'));
 
   const codexDangerResume = buildInvocation({ agentEntry: codexEntry, promptText: 'fix', promptFile, lastMessageFile: lastMsgFile, cwd: '/ws', permissionMode: 'danger-full-access', isResume: true, sessionId: 'thread-123' });
   assert.ok(codexDangerResume.args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(!codexDangerResume.args.includes('approval_policy=never'));
 
   // claude
   const claudeEntry = { id: 'claude', adapter: 'claude', profile: {} };

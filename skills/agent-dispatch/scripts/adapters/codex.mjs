@@ -31,6 +31,8 @@ export const codexAdapter = {
       const args = ['exec', 'resume'];
       if (effectivePerm === 'danger-full-access') {
         args.push('--dangerously-bypass-approvals-and-sandbox');
+      } else {
+        args.push('-c', 'approval_policy=never');
       }
       args.push('--json', '-o', lastMessageFile, '--skip-git-repo-check');
       if (model) args.push('-m', model);
@@ -48,7 +50,7 @@ export const codexAdapter = {
     if (effectivePerm === 'danger-full-access') {
       args.push('--dangerously-bypass-approvals-and-sandbox');
     } else {
-      args.push('-s', 'workspace-write');
+      args.push('-s', 'workspace-write', '-c', 'approval_policy=never');
     }
     args.push('--json', '-o', lastMessageFile, '--skip-git-repo-check');
     if (model) args.push('-m', model);
