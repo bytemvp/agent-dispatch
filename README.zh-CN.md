@@ -57,7 +57,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --agent all
 # 查看本机探测到的宿主 Agent 目录
 npx -y --allow-git=all github:bytemvp/agent-dispatch --list-agents
 
-# 全局安装并同时启用默认触发规则（安全写入独立规则文件或 AGENTS.md / CLAUDE.md 标记块）
+# 全局安装并同时启用默认触发规则（安全写入独立规则文件或 AGENTS.md / CLAUDE.md / copilot-instructions.md / QWEN.md 标记块）
 npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 
 # 仅安装到当前项目的 .agents/skills/agent-dispatch（可搭配 --agent claude,cursor 等）
@@ -114,6 +114,10 @@ node scripts/install.mjs --uninstall
 
 > 验证说明：`pi`、`omp`、`codex`、`agy` 已在本地端到端验证；`claude`、`opencode`、`copilot`、`qwen` 按官方无头 CLI 规范实现，并通过单元测试与 Mock CLI 端到端测试。`copilot` 默认采用最小权限（`--allow-tool write`），如需执行 shell 命令可在 profile 中增加 `extraArgs: ["--allow-tool", "shell"]`。
 
+### 模块化适配器结构
+
+所有内置 Worker 适配器均按“一适配器一文件”拆分为零依赖 ESM 模块，位于 `skills/agent-dispatch/scripts/adapters/`（`pi.mjs`、`omp.mjs`、`codex.mjs`、`claude.mjs`、`opencode.mjs`、`agy.mjs`、`copilot.mjs`、`qwen.mjs`、`custom.mjs`），通过 [index.mjs](skills/agent-dispatch/scripts/adapters/index.mjs) 统一注册，公共解析逻辑放在 [shared.mjs](skills/agent-dispatch/scripts/adapters/shared.mjs)。扩展新 CLI 时只需新增单个适配器文件并在 `index.mjs` 注册即可。完整参数与 Windows 兼容细节见 [adapters.md](skills/agent-dispatch/references/adapters.md)。
+
 ## 多任务并行委派（`run-batch`）
 
 面对可以拆分为多个独立模块的大任务（例如后端 + 前端 + 测试，或多个独立功能块），`agent-dispatch` 支持**多 Agent 并行派发**：
@@ -167,6 +171,16 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
       "adapter": "agy",
       "label": "agy (high effort)",
       "effort": "high"
+    },
+    "copilot-shell": {
+      "adapter": "copilot",
+      "label": "copilot (write + shell)",
+      "extraArgs": ["--allow-tool", "shell"]
+    },
+    "qwen-coder": {
+      "adapter": "qwen",
+      "label": "qwen (qwen3-coder-plus)",
+      "model": "qwen3-coder-plus"
     }
   }
 }
@@ -181,7 +195,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 ```
 
 - 对有独立规则目录的宿主（Antigravity `rules/agent-dispatch.md`、Cursor `.cursor/rules/agent-dispatch.mdc`）会写入独立规则文件。
-- 对共享指令文件（`CLAUDE.md` / `AGENTS.md`）会用 `<!-- agent-dispatch:start -->` 与 `<!-- agent-dispatch:end -->` 标记块幂等追加；运行 `--remove-rule` 时仅精准移除标记块，不会改动你原有的任何规则内容。
+- 对共享指令文件（`AGENTS.md` / `CLAUDE.md` / `copilot-instructions.md` / `QWEN.md`）会用 `<!-- agent-dispatch:start -->` 与 `<!-- agent-dispatch:end -->` 标记块幂等追加；运行 `--remove-rule` 时仅精准移除标记块，不会改动你原有的任何规则内容。
 
 ## 测试
 

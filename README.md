@@ -60,7 +60,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --agent all
 npx -y --allow-git=all github:bytemvp/agent-dispatch --list-agents
 
 # Install and enable the default always-on trigger rule
-# (standalone rule file or managed fenced block in AGENTS.md / CLAUDE.md)
+# (standalone rule file or managed fenced block in AGENTS.md / CLAUDE.md / copilot-instructions.md / QWEN.md)
 npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 
 # Install into a single project (<cwd>/.agents/skills/agent-dispatch; combinable with --agent)
@@ -117,6 +117,10 @@ node scripts/install.mjs --uninstall
 
 > Verification note: `pi`, `omp`, `codex`, and `agy` are verified locally end-to-end; `claude`, `opencode`, `copilot`, and `qwen` are implemented against their official headless CLI specs and covered by unit + mock-CLI tests. `copilot` defaults to least privilege (`--allow-tool write`); add `extraArgs: ["--allow-tool", "shell"]` to its profile if shell execution is required.
 
+### Modular Adapter Layout
+
+Each worker adapter lives in its own zero-dependency ESM module under `skills/agent-dispatch/scripts/adapters/` (`pi.mjs`, `omp.mjs`, `codex.mjs`, `claude.mjs`, `opencode.mjs`, `agy.mjs`, `copilot.mjs`, `qwen.mjs`, `custom.mjs`), wired through [index.mjs](skills/agent-dispatch/scripts/adapters/index.mjs) with shared parsing helpers in [shared.mjs](skills/agent-dispatch/scripts/adapters/shared.mjs). Adding a new built-in CLI only requires creating a single adapter file and registering it in `index.mjs`. See [adapters.md](skills/agent-dispatch/references/adapters.md) for full CLI flags and Windows shim notes.
+
 ## Parallel Multi-Agent Dispatch (`run-batch`)
 
 For large tasks that split into multiple separable subtasks (e.g., backend + frontend + tests, or independent modules), `agent-dispatch` supports **parallel batch execution**:
@@ -136,7 +140,7 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
 ## Live Progress Visibility
 
 Dispatched workers never run as a black box:
-- **Real-time stream on `stderr`**: `dispatch.mjs run` incrementally parses each adapter's JSONL / `stream-json` output (including `omp --mode json`, `copilot` JSONL, and `qwen` `stream-json` events) and streams formatted single-line steps (thinking, tool calls, commands, file edits) to `stderr` while keeping `stdout` strictly valid JSON (disable streaming with `--quiet`).
+- **Real-time stream on `stderr`**: `dispatch.mjs run` incrementally parses each adapter's streaming output (`codex` / `pi` / `omp` / `opencode` / `copilot` JSONL and `claude` / `agy` / `qwen` `stream-json`) and streams formatted single-line steps (thinking, tool calls, commands, file edits) to `stderr` while keeping `stdout` strictly valid JSON (disable streaming with `--quiet`).
 - **Progressive host enhancements**: Hosts with interactive pickers (`ask_question` / `AskUserQuestion`) or async task notifications and status bars (`NotificationTimeoutSeconds`, `manage_task`, `update_focus`) automatically use them; other hosts fall back cleanly to numbered chat choices and standard shell execution.
 - **Execution trace**: Every step is recorded in `artifacts.progressLog` and returned in `activityLog` so final summaries include an auditable trace of what the worker actually did.
 
@@ -170,6 +174,16 @@ Example (`~/.agents/agent-dispatch.json`):
       "adapter": "agy",
       "label": "agy (high effort)",
       "effort": "high"
+    },
+    "copilot-shell": {
+      "adapter": "copilot",
+      "label": "copilot (write + shell)",
+      "extraArgs": ["--allow-tool", "shell"]
+    },
+    "qwen-coder": {
+      "adapter": "qwen",
+      "label": "qwen (qwen3-coder-plus)",
+      "model": "qwen3-coder-plus"
     }
   }
 }
@@ -184,7 +198,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 ```
 
 - Hosts with standalone rule directories (Antigravity `rules/agent-dispatch.md`, Cursor `.cursor/rules/agent-dispatch.mdc`) get dedicated rule files.
-- Shared instruction files (`CLAUDE.md`, `AGENTS.md`) receive an idempotent fenced block (`<!-- agent-dispatch:start -->` ... `<!-- agent-dispatch:end -->`). Running `--remove-rule` removes only that block without altering any of your existing instructions.
+- Shared instruction files (`AGENTS.md`, `CLAUDE.md`, `copilot-instructions.md`, `QWEN.md`) receive an idempotent fenced block (`<!-- agent-dispatch:start -->` ... `<!-- agent-dispatch:end -->`). Running `--remove-rule` removes only that block without altering any of your existing instructions.
 
 ## Tests
 
