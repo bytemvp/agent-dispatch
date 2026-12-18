@@ -1,15 +1,32 @@
 {
-  "name": "agent-dispatch",
+  "name": "@bytemvp/agent-dispatch",
   "version": "0.3.0",
-  "description": "Universal agent skill for planning and reviewing code while dispatching implementation to a user-selected local coding agent.",
+  "description": "Universal coding agent dispatch workflow skill & live monitor — plan and review with your host agent while delegating implementation to local coding CLIs.",
   "license": "MIT",
   "type": "module",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bytemvp/agent-dispatch.git"
+  },
+  "keywords": [
+    "agent-dispatch",
+    "agent-skills",
+    "coding-agent",
+    "mcp-app",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "cursor",
+    "worktree"
+  ],
   "bin": {
-    "agent-dispatch": "./scripts/install.mjs"
+    "agent-dispatch": "./scripts/cli.mjs"
   },
   "files": [
-    "scripts/install.mjs",
+    "scripts",
     "skills/agent-dispatch",
     "plugins"
   ],
@@ -18,8 +35,9 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "install:skill": "node scripts/install.mjs",
-    "uninstall:skill": "node scripts/install.mjs --uninstall",
-    "detect": "node skills/agent-dispatch/scripts/dispatch.mjs detect"
+    "doctor": "node scripts/cli.mjs doctor",
+    "install:skill": "node scripts/cli.mjs install",
+    "uninstall:skill": "node scripts/cli.mjs uninstall",
+    "detect": "node scripts/cli.mjs detect"
   }
 }

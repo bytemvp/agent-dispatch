@@ -14,6 +14,7 @@ import {
   requestAbortBatch,
   requestAbortRun
 } from './event-store.mjs';
+import { renderMonitorHtml } from './ui/render.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,21 +23,8 @@ export const INLINE_UI_URI = 'ui://agent-dispatch/inline.html';
 export const MONITOR_UI_URI = 'ui://agent-dispatch/monitor.html';
 export const MCP_APP_MIME = 'text/html;profile=mcp-app';
 
-function resolveUiHtmlPath() {
-  if (process.env.AGENT_DISPATCH_UI_HTML && fs.existsSync(process.env.AGENT_DISPATCH_UI_HTML)) {
-    return process.env.AGENT_DISPATCH_UI_HTML;
-  }
-  const directHtml = path.join(__dirname, 'ui', 'app.html');
-  if (fs.existsSync(directHtml)) return directHtml;
-  const siblingHtml = path.join(__dirname, 'app.html');
-  if (fs.existsSync(siblingHtml)) return siblingHtml;
-  return path.resolve(__dirname, '../../../skills/agent-dispatch/scripts/ui/app.html');
-}
-
 export function loadUiHtml(surface = 'full') {
-  const html = fs.readFileSync(resolveUiHtmlPath(), 'utf8');
-  const bootTag = `<script>window.__AGENT_DISPATCH_SURFACE__=${JSON.stringify(surface)};window.__AGENT_DISPATCH_MCP__=true;</script></head>`;
-  return html.replace('</head>', bootTag);
+  return renderMonitorHtml({ surface, mcp: true });
 }
 
 export const TOOLS = [

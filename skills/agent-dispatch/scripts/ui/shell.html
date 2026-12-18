@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>agent-dispatch Monitor</title>
+<style>
+/* __INLINE_CSS__ */
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span>agent-dispatch</span>
+      <span class="live-pill" id="connPill"><span class="dot running"></span><span id="connLabel">连接中...</span></span>
+    </div>
+    <div class="toolbar">
+      <button class="btn" id="btnLayout" style="display:none">多列泳道</button>
+      <button class="btn" id="btnRefresh" title="立即刷新">刷新</button>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside class="sidebar" id="sidebar"></aside>
+    <section class="content" id="content">
+      <div class="empty"><span class="spinner"></span><span>正在加载执行轨迹...</span></div>
+    </section>
+  </div>
+</div>
+
+<script>
+/* __INLINE_JS__ */
+</script>
+</body>
+</html>

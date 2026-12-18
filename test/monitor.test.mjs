@@ -30,6 +30,7 @@ import {
   MONITOR_UI_URI,
   handleJsonRpcMessage
 } from '../skills/agent-dispatch/scripts/mcp-server.mjs';
+import { renderMonitorHtml } from '../skills/agent-dispatch/scripts/ui/render.mjs';
 import {
   detectHostAgents,
   detectMcpClients,
@@ -505,16 +506,19 @@ test('installAntigravityPlugin installs standalone MCP App bundle and respects -
   const wsMode = parseArgs(['--workspace', tmp, '--agent', 'antigravity'], { homeDir, cwd: tmp });
   assert.equal(wsMode.pluginTargets.length, 0);
 
-  // Standalone plugin installation copies server, shared event-store, and shared UI HTML
+  // Standalone plugin installation materializes mcp-server, event-store, and modular UI directly into server/
   const pluginDir = withPlugin.pluginTargets[0].targetDir;
   const first = installAntigravityPlugin({ targetDir: pluginDir });
   assert.equal(first.action, 'installed');
   assert.ok(fs.existsSync(path.join(pluginDir, 'plugin.json')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'mcp_config.json')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'mcp-server.mjs')));
-  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'mcp-server.mjs')));
-  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'event-store.mjs')));
-  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'app.html')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'event-store.mjs')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'ui', 'render.mjs')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'ui', 'shell.html')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'ui', 'styles.css')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'ui', 'app.js')));
+  assert.equal(fs.existsSync(path.join(pluginDir, 'server', 'shared')), false);
 
   // Verify standalone installed mcp-server.mjs boots & responds to initialize over stdio
   const installedServer = path.join(pluginDir, 'server', 'mcp-server.mjs');
@@ -544,7 +548,7 @@ test('installAntigravityPlugin installs standalone MCP App bundle and respects -
 });
 
 test('runWorker coalesces high-frequency thinking deltas, suppresses benign pi session warning, and UI uses clean block flow without emojis or theme toggle', async () => {
-  const uiHtml = fs.readFileSync(path.resolve('skills/agent-dispatch/scripts/ui/app.html'), 'utf8');
+  const uiHtml = renderMonitorHtml();
   assert.match(uiHtml, /\.timeline-scroll\s*\{[\s\S]*?display:\s*block;/);
   assert.doesNotMatch(uiHtml, /btnTheme/);
   assert.doesNotMatch(uiHtml, /[💭🔧✏️💬🚀🏁✅❌⚠️🛑▶️]/u);
@@ -709,7 +713,9 @@ test('ecosystem plugins (claude-code, cursor, herdr) export standalone bundles a
     assert.ok(fs.existsSync(path.join(claudeDir, '.claude-plugin', 'plugin.json')));
     assert.ok(fs.existsSync(path.join(claudeDir, '.mcp.json')));
     assert.ok(fs.existsSync(path.join(claudeDir, 'skills', 'agent-dispatch', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(claudeDir, 'server', 'shared', 'mcp-server.mjs')));
+    assert.ok(fs.existsSync(path.join(claudeDir, 'server', 'mcp-server.mjs')));
+    assert.ok(fs.existsSync(path.join(claudeDir, 'server', 'event-store.mjs')));
+    assert.ok(fs.existsSync(path.join(claudeDir, 'server', 'ui', 'render.mjs')));
 
     const claudeProbe = spawnSync(
       process.execPath,
@@ -762,6 +768,68 @@ test('global auto-detect deduplicates pi and omp onto ~/.agents/skills to avoid 
     const piOnly = parseArgs(['--agent', 'pi'], { homeDir, cwd: tmp, env: {} });
     assert.equal(piOnly.skillTargets.length, 1);
     assert.equal(piOnly.skillTargets[0].targetDir, path.join(homeDir, '.pi', 'agent', 'skills', 'agent-dispatch'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('unified CLI supports install, uninstall, doctor, export, --mcp shorthand, and runtime pass-through commands', () => {
+  const tmp = makeTempDir('aw-cli-unified-');
+  const cliPath = path.resolve('scripts/cli.mjs');
+  try {
+    // 1. Subcommand parsing (--mcp shorthand + export + dispatch pass-through)
+    const mcpParsed = parseArgs(['install', '--mcp', 'cursor,vscode'], { homeDir: tmp, cwd: tmp });
+    assert.equal(mcpParsed.withMcp, true);
+    assert.deepEqual(mcpParsed.selectedMcpClients, ['cursor', 'vscode']);
+
+    const dispatchParsed = parseArgs(['ui', '--no-open'], { homeDir: tmp, cwd: tmp });
+    assert.equal(dispatchParsed.command, 'dispatch');
+    assert.deepEqual(dispatchParsed.dispatchArgs, ['ui', '--no-open']);
+
+    // 2. Project install + uninstall via subcommands
+    const projDir = path.join(tmp, 'proj');
+    fs.mkdirSync(projDir, { recursive: true });
+    const inst = spawnSync(process.execPath, [cliPath, 'install', '--project', projDir, '--rule', '--no-detect'], {
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(inst.status, 0, inst.stderr);
+    const instJson = JSON.parse(inst.stdout);
+    assert.equal(instJson.action, 'install');
+    assert.ok(fs.existsSync(path.join(projDir, '.agents', 'skills', 'agent-dispatch', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(projDir, 'AGENTS.md')));
+
+    const uninst = spawnSync(process.execPath, [cliPath, 'uninstall', '--project', projDir, '--rule'], {
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(uninst.status, 0, uninst.stderr);
+    assert.equal(fs.existsSync(path.join(projDir, '.agents', 'skills', 'agent-dispatch')), false);
+
+    // 3. Export subcommand
+    const exportDir = path.join(tmp, 'exported-cursor');
+    const exp = spawnSync(process.execPath, [cliPath, 'export', 'cursor', exportDir], {
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(exp.status, 0, exp.stderr);
+    assert.ok(fs.existsSync(path.join(exportDir, '.cursor-plugin', 'plugin.json')));
+    assert.ok(fs.existsSync(path.join(exportDir, 'server', 'ui', 'render.mjs')));
+
+    // 4. Doctor subcommand + detect pass-through
+    const doc = spawnSync(process.execPath, [cliPath, 'doctor'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(doc.status, 0, doc.stderr);
+    const docJson = JSON.parse(doc.stdout);
+    assert.ok(Array.isArray(docJson.hosts));
+    assert.ok(Array.isArray(docJson.plugins));
+    assert.ok(Array.isArray(docJson.mcpClients));
+    assert.ok(docJson.workers);
+
+    const det = spawnSync(process.execPath, [cliPath, 'detect', '--cwd', projDir], { encoding: 'utf8', windowsHide: true });
+    assert.equal(det.status, 0, det.stderr);
+    const detJson = JSON.parse(det.stdout);
+    assert.equal(detJson.cwd, projDir);
+    assert.ok(Array.isArray(detJson.agents));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

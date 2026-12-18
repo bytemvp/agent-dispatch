@@ -22,10 +22,10 @@ import {
   safeWriteJson
 } from './event-store.mjs';
 import { handleJsonRpcMessage } from './mcp-server.mjs';
+import { renderMonitorHtml } from './ui/render.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-export const UI_HTML_PATH = path.join(__dirname, 'ui', 'app.html');
 
 export const DEFAULT_UI_PORT = 47821;
 export const DEFAULT_IDLE_TIMEOUT_SEC = 1800;
@@ -218,7 +218,7 @@ export async function startMonitorServer({
 
     if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
       try {
-        const html = fs.readFileSync(UI_HTML_PATH, 'utf8');
+        const html = renderMonitorHtml();
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store'
