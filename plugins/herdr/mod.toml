@@ -1,0 +1,10 @@
+name = "agent-dispatch"
+api = 1
+places = ["panel"]
+commands = [
+  { id = "toggle_details", title = "Toggle Agent Dispatch details" }
+]
+
+[panel]
+title = "Agent Dispatch"
+order = 20

@@ -249,6 +249,21 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 - Hosts with standalone rule directories (Antigravity `rules/agent-dispatch.md`, Cursor `.cursor/rules/agent-dispatch.mdc`) get dedicated rule files.
 - Shared instruction files (`AGENTS.md`, `CLAUDE.md`, `copilot-instructions.md`, `QWEN.md`) receive an idempotent fenced block (`<!-- agent-dispatch:start -->` ... `<!-- agent-dispatch:end -->`). Running `--remove-rule` removes only that block without altering any of your existing instructions.
 
+## Repository & Ecosystem Plugin Layout
+
+`agent-dispatch` keeps its single source of truth inside `skills/agent-dispatch/` (core dispatcher, modular CLI adapters, local Web Monitor, and universal SEP-1865 MCP App server) and provides ecosystem-standard plugin wrappers under `plugins/`:
+
+```text
+skills/agent-dispatch/        # Core Skill + dispatcher + local Web Monitor + universal MCP App server
+plugins/
+├── antigravity/              # Antigravity plugin (plugin.json + mcp_config.json + logo)
+├── claude-code/              # Claude Code plugin (.claude-plugin/plugin.json + .mcp.json)
+├── cursor/                   # Cursor / Agent Plugins 1.0 (.cursor-plugin/plugin.json + mcp.json)
+└── herdr/                    # Herdr / Sheprd native Luau mod (mod.toml + icon.svg + main.luau)
+```
+
+> Use `node scripts/install.mjs --export-plugin claude-code ./dist-claude-plugin` (or `cursor` / `antigravity` / `herdr`) to materialize a 100% standalone plugin bundle (e.g. for `claude --plugin-dir` or Cursor local plugin loading).
+
 ## Tests
 
 ```bash

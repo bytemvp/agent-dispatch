@@ -11,7 +11,7 @@
   "files": [
     "scripts/install.mjs",
     "skills/agent-dispatch",
-    "plugins/antigravity"
+    "plugins"
   ],
   "engines": {
     "node": ">=20.0.0"

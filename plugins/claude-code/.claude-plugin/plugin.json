@@ -1,0 +1,13 @@
+{
+  "name": "agent-dispatch",
+  "version": "0.3.0",
+  "description": "Plan and review with your current coding agent while dispatching implementation to local coding agent CLIs, with a live SEP-1865 MCP App monitor.",
+  "license": "MIT",
+  "keywords": [
+    "agent-dispatch",
+    "multi-agent",
+    "mcp-app",
+    "monitor",
+    "workflow"
+  ]
+}

@@ -10,9 +10,26 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 export const SKILL_NAME = 'agent-dispatch';
 const SOURCE_SKILL_DIR = path.join(REPO_ROOT, 'skills', SKILL_NAME);
 export const SOURCE_ANTIGRAVITY_PLUGIN_DIR = path.join(REPO_ROOT, 'plugins', 'antigravity');
+export const SOURCE_CLAUDE_PLUGIN_DIR = path.join(REPO_ROOT, 'plugins', 'claude-code');
+export const SOURCE_CURSOR_PLUGIN_DIR = path.join(REPO_ROOT, 'plugins', 'cursor');
+export const SOURCE_HERDR_MOD_DIR = path.join(REPO_ROOT, 'plugins', 'herdr');
 
 export function getAntigravityPluginDir(homeDir = os.homedir()) {
   return path.join(homeDir, '.gemini', 'config', 'plugins', SKILL_NAME);
+}
+
+export function getHerdrModDir(homeDir = os.homedir(), platform = process.platform, env = process.env) {
+  const base = platform === 'darwin'
+    ? ((samePath(path.resolve(homeDir), path.resolve(os.homedir())) ? env.XDG_CONFIG_HOME : (env !== process.env ? env.XDG_CONFIG_HOME : null)) || path.join(homeDir, '.config'))
+    : getAppDataDir(homeDir, platform, env);
+  return path.join(base, 'herdr', 'gpui-mods', SKILL_NAME);
+}
+
+export function detectHerdrInstalled(homeDir = os.homedir(), platform = process.platform, env = process.env) {
+  const herdrConfigRoot = path.dirname(path.dirname(getHerdrModDir(homeDir, platform, env)));
+  const isDefaultHome = samePath(path.resolve(homeDir), path.resolve(os.homedir()));
+  const inHerdrEnv = (isDefaultHome || env !== process.env) && (env.HERDR_ENV === '1' || Boolean(env.HC_TERMINAL_ID));
+  return fs.existsSync(herdrConfigRoot) || inHerdrEnv;
 }
 
 export const RULE_START_MARKER = '<!-- agent-dispatch:start -->';
@@ -260,13 +277,15 @@ export const AGENT_TARGETS = [
 ];
 
 function getAppDataDir(homeDir, platform = process.platform, env = process.env) {
+  const isDefaultHome = samePath(path.resolve(homeDir), path.resolve(os.homedir()));
+  const useEnv = isDefaultHome || env !== process.env;
   if (platform === 'win32') {
-    return env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    return (useEnv && env.APPDATA) || path.join(homeDir, 'AppData', 'Roaming');
   }
   if (platform === 'darwin') {
     return path.join(homeDir, 'Library', 'Application Support');
   }
-  return env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+  return (useEnv && env.XDG_CONFIG_HOME) || path.join(homeDir, '.config');
 }
 
 export const MCP_TOML_START_MARKER = '# agent-dispatch:mcp:start';
@@ -586,6 +605,7 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd(), p
     removeRule: false,
     withMcp: false,
     removeMcp: false,
+    exportPlugin: null,
     plugin: true,
     detect: true,
     listAgents: false,
@@ -619,6 +639,14 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd(), p
       i += 1;
     } else if (arg === '--no-plugin') {
       opts.plugin = false;
+    } else if (arg === '--export-plugin') {
+      const ecosystem = argv[i + 1];
+      const outDir = argv[i + 2];
+      if (!ecosystem || ecosystem.startsWith('-') || !outDir || outDir.startsWith('-')) {
+        throw new Error('Usage: --export-plugin <antigravity|claude-code|cursor|herdr> <target-dir>');
+      }
+      opts.exportPlugin = { ecosystem: ecosystem.toLowerCase(), targetDir: path.resolve(cwd, outDir) };
+      i += 2;
     } else if (arg === '--no-detect') {
       opts.detect = false;
     } else if (arg === '--list-agents') {
@@ -663,9 +691,19 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd(), p
     opts.plugin !== false &&
     (plan.selectedAgents.includes('antigravity') ||
       (opts.uninstall && opts.agents.length === 0 && pathExistsOrSymlink(getAntigravityPluginDir(homeDir))));
-  const pluginTargets = shouldManageAgPlugin
-    ? [{ id: 'antigravity', targetDir: getAntigravityPluginDir(homeDir) }]
-    : [];
+  const pluginTargets = [];
+  if (shouldManageAgPlugin) {
+    pluginTargets.push({ id: 'antigravity', targetDir: getAntigravityPluginDir(homeDir) });
+  }
+  const shouldManageHerdrMod =
+    plan.scope === 'global' &&
+    opts.plugin !== false &&
+    opts.agents.length === 0 &&
+    (detectHerdrInstalled(homeDir, platform, env) ||
+      (opts.uninstall && pathExistsOrSymlink(getHerdrModDir(homeDir, platform, env))));
+  if (shouldManageHerdrMod) {
+    pluginTargets.push({ id: 'herdr', targetDir: getHerdrModDir(homeDir, platform, env) });
+  }
 
   if (opts.mcpClients.length > 0 && !opts.removeMcp && !opts.uninstall) {
     opts.withMcp = true;
@@ -882,6 +920,103 @@ export function uninstallAntigravityPlugin({ targetDir = getAntigravityPluginDir
   }
   removeExisting(targetDir);
   return { action: 'uninstalled', targetDir };
+}
+
+export function installHerdrMod({
+  sourceDir = SOURCE_HERDR_MOD_DIR,
+  targetDir = getHerdrModDir(),
+  force = false
+} = {}) {
+  if (!fs.existsSync(path.join(sourceDir, 'mod.toml'))) {
+    throw new Error(`Source Herdr mod not found at ${sourceDir}`);
+  }
+  fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+  let existed = false;
+  if (pathExistsOrSymlink(targetDir)) {
+    existed = true;
+    const isManaged = fs.lstatSync(targetDir).isSymbolicLink() || fs.existsSync(path.join(targetDir, 'mod.toml'));
+    if (!force && !isManaged) {
+      throw new Error(`Herdr mod target already exists at ${targetDir}. Re-run with --force or --uninstall first.`);
+    }
+    if (fs.lstatSync(targetDir).isSymbolicLink()) {
+      removeExisting(targetDir);
+    }
+  }
+  fs.cpSync(sourceDir, targetDir, { recursive: true, force: true });
+  return {
+    action: existed ? 'updated' : 'installed',
+    mode: 'copy',
+    sourceDir,
+    targetDir,
+    modFile: path.join(targetDir, 'mod.toml')
+  };
+}
+
+export function uninstallHerdrMod({ targetDir = getHerdrModDir() } = {}) {
+  if (!pathExistsOrSymlink(targetDir)) {
+    return { action: 'not-installed', targetDir };
+  }
+  removeExisting(targetDir);
+  return { action: 'uninstalled', targetDir };
+}
+
+export function installEcosystemPlugin({
+  ecosystem,
+  targetDir,
+  sourceSkillDir = SOURCE_SKILL_DIR,
+  force = false
+}) {
+  if (ecosystem === 'antigravity') {
+    return installAntigravityPlugin({ targetDir: targetDir || getAntigravityPluginDir(), sourceSkillDir, force });
+  }
+  if (ecosystem === 'herdr') {
+    return installHerdrMod({ targetDir: targetDir || getHerdrModDir(), force });
+  }
+  const sourceMap = {
+    'claude-code': { dir: SOURCE_CLAUDE_PLUGIN_DIR, manifest: path.join('.claude-plugin', 'plugin.json') },
+    cursor: { dir: SOURCE_CURSOR_PLUGIN_DIR, manifest: path.join('.cursor-plugin', 'plugin.json') }
+  };
+  const spec = sourceMap[ecosystem];
+  if (!spec) {
+    throw new Error(`Unknown plugin ecosystem "${ecosystem}". Valid values: antigravity, claude-code, cursor, herdr`);
+  }
+  if (!targetDir) {
+    throw new Error(`Missing targetDir for "${ecosystem}" plugin export`);
+  }
+  fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+  let existed = false;
+  if (pathExistsOrSymlink(targetDir)) {
+    existed = true;
+    const isManaged = fs.lstatSync(targetDir).isSymbolicLink() || fs.existsSync(path.join(targetDir, spec.manifest));
+    if (!force && !isManaged) {
+      throw new Error(`Plugin target already exists at ${targetDir}. Re-run with --force first.`);
+    }
+    if (fs.lstatSync(targetDir).isSymbolicLink()) {
+      removeExisting(targetDir);
+    }
+  }
+  fs.cpSync(spec.dir, targetDir, { recursive: true, force: true });
+
+  // Copy shared MCP server, event store, UI HTML, and skill so the exported bundle is 100% standalone
+  const sharedDir = path.join(targetDir, 'server', 'shared');
+  fs.mkdirSync(sharedDir, { recursive: true });
+  for (const [src, dest] of [
+    [path.join(sourceSkillDir, 'scripts', 'mcp-server.mjs'), path.join(sharedDir, 'mcp-server.mjs')],
+    [path.join(sourceSkillDir, 'scripts', 'event-store.mjs'), path.join(sharedDir, 'event-store.mjs')],
+    [path.join(sourceSkillDir, 'scripts', 'ui', 'app.html'), path.join(sharedDir, 'app.html')]
+  ]) {
+    if (fs.existsSync(src)) fs.copyFileSync(src, dest);
+  }
+  fs.cpSync(sourceSkillDir, path.join(targetDir, 'skills', SKILL_NAME), { recursive: true, force: true });
+
+  return {
+    ecosystem,
+    action: existed ? 'updated' : 'installed',
+    mode: 'copy',
+    sourceDir: spec.dir,
+    targetDir,
+    manifestFile: path.join(targetDir, spec.manifest)
+  };
 }
 
 const MCP_TOML_BLOCK_RE = /# agent-dispatch:mcp:start[\s\S]*?# agent-dispatch:mcp:end/m;
@@ -1159,7 +1294,9 @@ Options:
   --copy             Copy skill files into target directory (default; best cross-platform compatibility)
   --link             Use symlink/junction mode instead of copying
   --force            Overwrite existing non-skill target directory
-  --no-plugin        Skip installing/uninstalling the Antigravity MCP App monitor plugin
+  --no-plugin        Skip installing/uninstalling native plugins (Antigravity plugin / Herdr mod)
+  --export-plugin <eco> <dir>
+                     Export a standalone plugin bundle for antigravity, claude-code, cursor, or herdr
   --no-detect        Skip post-install local worker CLI detection
   --uninstall        Uninstall the skill (combine with --with-rule/--remove-rule to also remove rules)
   -h, --help         Show this help message`);
@@ -1169,6 +1306,16 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     printHelp();
+    return;
+  }
+
+  if (opts.exportPlugin) {
+    const exported = installEcosystemPlugin({
+      ecosystem: opts.exportPlugin.ecosystem,
+      targetDir: opts.exportPlugin.targetDir,
+      force: opts.force
+    });
+    console.log(JSON.stringify({ ok: true, exported }, null, 2));
     return;
   }
 
@@ -1200,7 +1347,9 @@ async function main() {
     const plugins = opts.pluginTargets.length > 0
       ? opts.pluginTargets.map((p) => ({
           id: p.id,
-          ...uninstallAntigravityPlugin({ targetDir: p.targetDir })
+          ...(p.id === 'herdr'
+            ? uninstallHerdrMod({ targetDir: p.targetDir })
+            : uninstallAntigravityPlugin({ targetDir: p.targetDir }))
         }))
       : null;
     let rules = null;
@@ -1247,12 +1396,14 @@ async function main() {
   const plugins = opts.pluginTargets.length > 0
     ? opts.pluginTargets.map((p) => ({
         id: p.id,
-        ...installAntigravityPlugin({
-          sourcePluginDir: SOURCE_ANTIGRAVITY_PLUGIN_DIR,
-          sourceSkillDir: SOURCE_SKILL_DIR,
-          targetDir: p.targetDir,
-          force: opts.force
-        })
+        ...(p.id === 'herdr'
+          ? installHerdrMod({ sourceDir: SOURCE_HERDR_MOD_DIR, targetDir: p.targetDir, force: opts.force })
+          : installAntigravityPlugin({
+              sourcePluginDir: SOURCE_ANTIGRAVITY_PLUGIN_DIR,
+              sourceSkillDir: SOURCE_SKILL_DIR,
+              targetDir: p.targetDir,
+              force: opts.force
+            }))
       }))
     : null;
 

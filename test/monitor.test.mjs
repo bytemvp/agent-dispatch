@@ -34,9 +34,12 @@ import {
   detectHostAgents,
   detectMcpClients,
   installAntigravityPlugin,
+  installEcosystemPlugin,
+  installHerdrMod,
   installMcpClientConfig,
   parseArgs,
   uninstallAntigravityPlugin,
+  uninstallHerdrMod,
   uninstallMcpClientConfig
 } from '../scripts/install.mjs';
 
@@ -694,4 +697,52 @@ test('multi-desktop MCP registration (--with-mcp / --remove-mcp) safely merges J
   assert.equal(fs.readFileSync(codexToml, 'utf8'), 'model = "gpt-5.4"\n');
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('ecosystem plugins (claude-code, cursor, herdr) export standalone bundles and pass stdio MCP smoke check', () => {
+  const tmp = makeTempDir('aw-eco-');
+  try {
+    // 1. Claude Code standalone bundle
+    const claudeDir = path.join(tmp, 'claude-plugin');
+    const cRes = installEcosystemPlugin({ ecosystem: 'claude-code', targetDir: claudeDir });
+    assert.equal(cRes.action, 'installed');
+    assert.ok(fs.existsSync(path.join(claudeDir, '.claude-plugin', 'plugin.json')));
+    assert.ok(fs.existsSync(path.join(claudeDir, '.mcp.json')));
+    assert.ok(fs.existsSync(path.join(claudeDir, 'skills', 'agent-dispatch', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(claudeDir, 'server', 'shared', 'mcp-server.mjs')));
+
+    const claudeProbe = spawnSync(
+      process.execPath,
+      [path.join(claudeDir, 'server', 'mcp-server.mjs')],
+      {
+        input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } })}\n`,
+        encoding: 'utf8',
+        windowsHide: true
+      }
+    );
+    assert.equal(claudeProbe.status, 0, `claude-code plugin server failed: ${claudeProbe.stderr}`);
+    assert.equal(JSON.parse(claudeProbe.stdout.trim()).result.serverInfo.name, 'agent-dispatch-monitor');
+
+    // 2. Cursor standalone bundle
+    const cursorDir = path.join(tmp, 'cursor-plugin');
+    const curRes = installEcosystemPlugin({ ecosystem: 'cursor', targetDir: cursorDir });
+    assert.equal(curRes.action, 'installed');
+    assert.ok(fs.existsSync(path.join(cursorDir, '.cursor-plugin', 'plugin.json')));
+    assert.ok(fs.existsSync(path.join(cursorDir, 'mcp.json')));
+    assert.ok(fs.existsSync(path.join(cursorDir, 'skills', 'agent-dispatch', 'SKILL.md')));
+
+    // 3. Herdr / Sheprd Luau mod install & uninstall
+    const herdrDir = path.join(tmp, 'herdr-mod', 'agent-dispatch');
+    const hRes = installHerdrMod({ targetDir: herdrDir });
+    assert.equal(hRes.action, 'installed');
+    assert.ok(fs.existsSync(path.join(herdrDir, 'mod.toml')));
+    assert.ok(fs.existsSync(path.join(herdrDir, 'main.luau')));
+    assert.ok(fs.existsSync(path.join(herdrDir, 'icon.svg')));
+    const modToml = fs.readFileSync(path.join(herdrDir, 'mod.toml'), 'utf8');
+    assert.ok(modToml.indexOf('commands =') < modToml.indexOf('[panel]'), 'top-level commands must precede [panel] table');
+    assert.equal(uninstallHerdrMod({ targetDir: herdrDir }).action, 'uninstalled');
+    assert.equal(fs.existsSync(herdrDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

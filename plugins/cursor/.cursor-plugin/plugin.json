@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agent-dispatch",
+  "version": "0.3.0",
+  "description": "Universal coding agent dispatch workflow skill with a live SEP-1865 MCP App monitor for Cursor and Agent Plugins 1.0 hosts.",
+  "license": "MIT",
+  "keywords": [
+    "agent-dispatch",
+    "cursor",
+    "mcp-app",
+    "multi-agent",
+    "workflow"
+  ]
+}

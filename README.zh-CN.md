@@ -246,6 +246,21 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 - 对有独立规则目录的宿主（Antigravity `rules/agent-dispatch.md`、Cursor `.cursor/rules/agent-dispatch.mdc`）会写入独立规则文件。
 - 对共享指令文件（`AGENTS.md` / `CLAUDE.md` / `copilot-instructions.md` / `QWEN.md`）会用 `<!-- agent-dispatch:start -->` 与 `<!-- agent-dispatch:end -->` 标记块幂等追加；运行 `--remove-rule` 时仅精准移除标记块，不会改动你原有的任何规则内容。
 
+## 仓库生态目录结构
+
+`agent-dispatch` 以跨宿主通用的 `skills/agent-dispatch/` 为唯一核心源码（包含调度引擎、模块化适配器、本地 Web 监控台与通用 SEP-1865 MCP App 服务端），并在 `plugins/` 下按各宿主生态标准提供对应插件清单壳：
+
+```text
+skills/agent-dispatch/        # 核心 Skill + 调度器 + 本地 Web 监控台 + 通用 MCP App 服务端
+plugins/
+├── antigravity/              # Antigravity 原生插件（plugin.json + mcp_config.json + logo）
+├── claude-code/              # Claude Code 官方插件包（.claude-plugin/plugin.json + .mcp.json）
+├── cursor/                   # Cursor / Agent Plugins 1.0 插件包（.cursor-plugin/plugin.json + mcp.json）
+└── herdr/                    # Herdr / Sheprd 原生 Luau Mod（mod.toml + icon.svg + main.luau）
+```
+
+> 可通过 `node scripts/install.mjs --export-plugin claude-code ./dist-claude-plugin`（或 `cursor` / `antigravity` / `herdr`）一键导出完全独立自包含的生态插件包（例如用于 `claude --plugin-dir` 或 Cursor 本地插件加载）。
+
 ## 测试
 
 ```bash
