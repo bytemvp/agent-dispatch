@@ -746,3 +746,23 @@ test('ecosystem plugins (claude-code, cursor, herdr) export standalone bundles a
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('global auto-detect deduplicates pi and omp onto ~/.agents/skills to avoid skill collision warnings', () => {
+  const tmp = makeTempDir('aw-pi-dedupe-');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(path.join(homeDir, '.pi'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.omp'), { recursive: true });
+  try {
+    const autoPlan = parseArgs([], { homeDir, cwd: tmp, env: {} });
+    assert.equal(autoPlan.skillTargets.length, 1);
+    assert.equal(autoPlan.skillTargets[0].targetDir, path.join(homeDir, '.agents', 'skills', 'agent-dispatch'));
+    assert.deepEqual(autoPlan.skillTargets[0].agents, ['agents', 'pi', 'omp']);
+
+    // Explicit --agent pi without agents still targets ~/.pi/agent/skills/agent-dispatch
+    const piOnly = parseArgs(['--agent', 'pi'], { homeDir, cwd: tmp, env: {} });
+    assert.equal(piOnly.skillTargets.length, 1);
+    assert.equal(piOnly.skillTargets[0].targetDir, path.join(homeDir, '.pi', 'agent', 'skills', 'agent-dispatch'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

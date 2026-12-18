@@ -153,6 +153,7 @@ export const AGENT_TARGETS = [
     id: 'pi',
     label: 'pi (~/.pi/agent)',
     alwaysInclude: false,
+    sharesGlobalAgentsDir: true,
     detect: (homeDir) => fs.existsSync(path.join(homeDir, '.pi')),
     globalSkillDir: (homeDir) => path.join(homeDir, '.pi', 'agent', 'skills', SKILL_NAME),
     projectSkillDir: (wsDir) => path.join(wsDir, '.pi', 'skills', SKILL_NAME),
@@ -171,6 +172,7 @@ export const AGENT_TARGETS = [
     id: 'omp',
     label: 'omp (~/.omp/agent)',
     alwaysInclude: false,
+    sharesGlobalAgentsDir: true,
     detect: (homeDir) => fs.existsSync(path.join(homeDir, '.omp')),
     globalSkillDir: (homeDir) => path.join(homeDir, '.omp', 'agent', 'skills', SKILL_NAME),
     projectSkillDir: (wsDir) => path.join(wsDir, '.omp', 'skills', SKILL_NAME),
@@ -554,9 +556,14 @@ export function resolveInstallPlan(opts, { homeDir = os.homedir() } = {}) {
   const ruleByPath = new Map();
   const unsupportedRules = [];
 
+  const includesGlobalAgents = scope === 'global' && selectedIds.includes('agents');
+  const sharedGlobalAgentsSkillDir = AGENT_TARGET_MAP.get('agents').globalSkillDir(homeDir);
+
   for (const id of selectedIds) {
     const def = AGENT_TARGET_MAP.get(id);
-    const skillDir = scope === 'workspace' ? def.projectSkillDir(opts.workspace) : def.globalSkillDir(homeDir);
+    const skillDir = scope === 'workspace'
+      ? def.projectSkillDir(opts.workspace)
+      : (includesGlobalAgents && def.sharesGlobalAgentsDir ? sharedGlobalAgentsSkillDir : def.globalSkillDir(homeDir));
     const sKey = pathKey(skillDir);
     if (!skillByPath.has(sKey)) {
       skillByPath.set(sKey, { id, agents: [id], targetDir: skillDir });
