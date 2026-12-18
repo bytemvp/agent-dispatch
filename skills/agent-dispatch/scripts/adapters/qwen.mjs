@@ -1,6 +1,8 @@
 import {
   buildPromptArg,
+  extractFullText,
   extractTextContent,
+  formatDetail,
   parseJsonLines,
   summarizeInline,
   summarizeToolInput
@@ -107,7 +109,7 @@ export const qwenAdapter = {
     const sid = ev.session_id || ev.sessionId || ev.payload?.session_id || '';
 
     if ((ev.type === 'system' && ev.subtype === 'init') || ev.type === 'init') {
-      out.push({ kind: 'start', icon: '🚀', text: `会话已启动${sid ? ` (${sid})` : ''}` });
+      out.push({ kind: 'start', phase: 'instant', icon: '🚀', text: `会话已启动${sid ? ` (${sid})` : ''}` });
       return out;
     }
 
@@ -116,61 +118,89 @@ export const qwenAdapter = {
       if (Array.isArray(content)) {
         for (const block of content) {
           if (block?.type === 'thinking') {
-            const t = summarizeInline(block.thinking || block.text, 140);
-            if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+            const fullText = extractFullText(block.thinking || block.text);
+            const t = summarizeInline(fullText, 140);
+            if (t) out.push({ kind: 'thinking', phase: 'end', icon: '💭', text: t, fullText });
           } else if (block?.type === 'tool_use') {
-            const hint = summarizeToolInput(block.input || block.args || block.parameters);
-            out.push({ kind: 'tool', icon: '🔧', text: `工具 ${block.name || block.tool_name || 'tool'}${hint ? `: ${hint}` : ''}` });
+            const toolName = block.name || block.tool_name || 'tool';
+            const rawInput = block.input || block.args || block.parameters;
+            const hint = summarizeToolInput(rawInput);
+            out.push({
+              kind: 'tool',
+              phase: 'start',
+              callId: block.id || null,
+              toolName,
+              toolInput: formatDetail(rawInput),
+              icon: '🔧',
+              text: `工具 ${toolName}${hint ? `: ${hint}` : ''}`
+            });
           } else if (block?.type === 'text') {
-            const t = summarizeInline(block.text, 140);
-            if (t) out.push({ kind: 'message', icon: '💬', text: t });
+            const fullText = extractFullText(block.text);
+            const t = summarizeInline(fullText, 140);
+            if (t) out.push({ kind: 'message', phase: 'end', icon: '💬', text: t, fullText });
           }
         }
       } else {
-        const t = summarizeInline(extractQwenEventText(ev.message), 140);
-        if (t) out.push({ kind: 'message', icon: '💬', text: t });
+        const fullText = extractQwenEventText(ev.message);
+        const t = summarizeInline(fullText, 140);
+        if (t) out.push({ kind: 'message', phase: 'end', icon: '💬', text: t, fullText });
       }
       return out;
     }
 
     if (ev.type === 'message' && ev.role === 'assistant') {
-      const t = summarizeInline(ev.content ?? ev.text ?? ev.message, 140);
-      if (t) out.push({ kind: 'message', icon: '💬', text: t });
+      const fullText = extractFullText(ev.content ?? ev.text ?? ev.message);
+      const t = summarizeInline(fullText, 140);
+      if (t) out.push({ kind: 'message', phase: ev.delta ? 'delta' : 'end', icon: '💬', text: t, fullText });
       return out;
     }
 
     if (ev.type === 'tool_use' || ev.type === 'tool_call') {
       const name = ev.tool_name || ev.name || 'tool';
-      const hint = summarizeToolInput(ev.parameters || ev.input || ev.args || ev.arguments);
-      out.push({ kind: 'tool', icon: '🔧', text: `工具 ${name}${hint ? `: ${hint}` : ''}` });
-    } else if (
-      ev.type === 'tool_result' &&
-      (ev.is_error || ev.isError || ev.status === 'error')
-    ) {
-      const msg = summarizeInline(
-        extractTextContent(ev.content || ev.error || ev.result || ev.output),
-        120
+      const rawInput = ev.parameters || ev.input || ev.args || ev.arguments;
+      const hint = summarizeToolInput(rawInput);
+      out.push({
+        kind: 'tool',
+        phase: 'start',
+        callId: ev.tool_id || ev.id || ev.call_id || null,
+        toolName: name,
+        toolInput: formatDetail(rawInput),
+        icon: '🔧',
+        text: `工具 ${name}${hint ? `: ${hint}` : ''}`
+      });
+    } else if (ev.type === 'tool_result') {
+      const isError = Boolean(ev.is_error || ev.isError || ev.status === 'error');
+      const output = formatDetail(
+        extractTextContent(ev.content || ev.error || ev.result || ev.output) || ev.output || ev.result
       );
-      out.push({ kind: 'error', icon: '❌', text: `工具报错${msg ? `: ${msg}` : ''}` });
+      const msg = summarizeInline(output, 120);
+      out.push({
+        kind: isError ? 'error' : 'tool',
+        phase: 'end',
+        callId: ev.tool_id || ev.tool_use_id || ev.call_id || ev.id || null,
+        toolName: ev.tool_name || ev.name || null,
+        toolOutput: output,
+        isError,
+        quietStderr: !isError,
+        icon: isError ? '❌' : '✅',
+        text: isError ? `工具报错${msg ? `: ${msg}` : ''}` : `工具完成${msg ? `: ${msg}` : ''}`
+      });
     } else if (ev.type === 'thinking' || ev.type === 'reasoning') {
-      const t = summarizeInline(ev.thinking || ev.text || ev.content || ev.data?.content, 140);
-      if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+      const fullText = extractFullText(ev.thinking || ev.text || ev.content || ev.data?.content);
+      const t = summarizeInline(fullText, 140);
+      if (t) out.push({ kind: 'thinking', phase: 'end', icon: '💭', text: t, fullText });
     } else if (ev.type === 'error') {
-      const t = summarizeInline(
-        extractTextContent(ev.message || ev.error || ev.data?.message || ev.data || ev),
-        140
-      );
-      if (t) out.push({ kind: 'error', icon: '❌', text: t });
+      const fullText = formatDetail(extractTextContent(ev.message || ev.error || ev.data?.message || ev.data || ev) || ev);
+      const t = summarizeInline(fullText, 140);
+      if (t) out.push({ kind: 'error', phase: 'instant', isError: true, icon: '❌', text: t, fullText });
     } else if (ev.type === 'result') {
       const isError = ev.is_error || ev.isError || ev.status === 'error';
-      const text = summarizeInline(
-        extractQwenResultText(ev) || extractTextContent(ev.error || ev.message || ev.data),
-        140
-      );
+      const fullText = extractQwenResultText(ev) || extractTextContent(ev.error || ev.message || ev.data);
+      const text = summarizeInline(fullText, 140);
       if (isError) {
-        out.push({ kind: 'error', icon: '❌', text: text || '执行失败' });
+        out.push({ kind: 'error', phase: 'end', isError: true, icon: '❌', text: text || '执行失败', fullText });
       } else if (text) {
-        out.push({ kind: 'message', icon: '💬', text });
+        out.push({ kind: 'message', phase: 'end', icon: '💬', text, fullText });
       }
     }
     return out;

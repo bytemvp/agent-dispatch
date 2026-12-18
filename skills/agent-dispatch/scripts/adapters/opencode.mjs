@@ -1,5 +1,7 @@
 import {
+  extractFullText,
   extractTextContent,
+  formatDetail,
   parseJsonLines,
   summarizeInline,
   summarizeToolInput
@@ -67,17 +69,47 @@ export const opencodeAdapter = {
   extractLiveEvents(ev) {
     const out = [];
     if (ev.type === 'step_start') {
-      out.push({ kind: 'start', icon: '🚀', text: '开始新步骤' });
+      out.push({ kind: 'start', phase: 'instant', icon: '🚀', text: '开始新步骤' });
     } else if (ev.type === 'tool_use') {
       const name = ev.part?.tool || ev.tool || ev.name || 'tool';
-      const hint = summarizeToolInput(ev.part?.state?.input || ev.part?.input || ev.input);
-      out.push({ kind: 'tool', icon: '🔧', text: `工具 ${name}${hint ? `: ${hint}` : ''}` });
+      const rawInput = ev.part?.state?.input || ev.part?.input || ev.input;
+      const status = ev.part?.state?.status;
+      const callId = ev.part?.callID || ev.part?.id || ev.id || null;
+      const hint = summarizeToolInput(rawInput);
+      if (status === 'completed' || status === 'error') {
+        const isError = status === 'error';
+        const output = formatDetail(ev.part?.state?.output || ev.part?.state?.error || ev.output);
+        out.push({
+          kind: isError ? 'error' : 'tool',
+          phase: 'end',
+          callId,
+          toolName: name,
+          toolInput: formatDetail(rawInput),
+          toolOutput: output,
+          isError,
+          quietStderr: !isError,
+          icon: isError ? '❌' : '✅',
+          text: isError ? `工具失败 ${name}` : `工具完成 ${name}`
+        });
+      } else {
+        out.push({
+          kind: 'tool',
+          phase: 'start',
+          callId,
+          toolName: name,
+          toolInput: formatDetail(rawInput),
+          icon: '🔧',
+          text: `工具 ${name}${hint ? `: ${hint}` : ''}`
+        });
+      }
     } else if (ev.type === 'reasoning') {
-      const t = summarizeInline(ev.part?.text || ev.text, 140);
-      if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+      const fullText = extractFullText(ev.part?.text || ev.text);
+      const t = summarizeInline(fullText, 140);
+      if (t) out.push({ kind: 'thinking', phase: 'end', callId: ev.part?.id || null, icon: '💭', text: t, fullText });
     } else if (ev.type === 'text') {
-      const t = summarizeInline(ev.part?.text || ev.text, 140);
-      if (t) out.push({ kind: 'message', icon: '💬', text: t });
+      const fullText = extractFullText(ev.part?.text || ev.text);
+      const t = summarizeInline(fullText, 140);
+      if (t) out.push({ kind: 'message', phase: 'end', icon: '💬', text: t, fullText });
     }
     return out;
   }

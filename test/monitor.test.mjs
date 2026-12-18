@@ -1,0 +1,592 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  extractLiveEvents,
+  readStructuredEvents,
+  requestAbortRun,
+  runBatch,
+  runWorker
+} from '../skills/agent-dispatch/scripts/dispatch.mjs';
+import {
+  getRunDetail,
+  getRunDiff,
+  getRunDir,
+  listRunsAndBatches
+} from '../skills/agent-dispatch/scripts/event-store.mjs';
+import {
+  isAntigravityEnv,
+  isHerdrEnv,
+  startMonitorServer
+} from '../skills/agent-dispatch/scripts/monitor.mjs';
+import {
+  INLINE_UI_URI,
+  MCP_APP_MIME,
+  MONITOR_UI_URI,
+  handleJsonRpcMessage
+} from '../plugins/antigravity/server/mcp-server.mjs';
+import {
+  installAntigravityPlugin,
+  parseArgs,
+  uninstallAntigravityPlugin
+} from '../scripts/install.mjs';
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function initGitRepo(dir) {
+  const run = (args) => {
+    const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+  };
+  run(['init']);
+  run(['config', 'user.email', 'test@example.com']);
+  run(['config', 'user.name', 'Test User']);
+  fs.writeFileSync(path.join(dir, 'app.txt'), 'hello\n', 'utf8');
+  run(['add', '.']);
+  run(['commit', '-m', 'init']);
+}
+
+function createFakeCli(binDir, name, nodeScriptBody) {
+  const implPath = path.join(binDir, `${name}-impl.mjs`);
+  fs.writeFileSync(implPath, nodeScriptBody, 'utf8');
+
+  if (process.platform === 'win32') {
+    const cmdPath = path.join(binDir, `${name}.cmd`);
+    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${implPath}" %*\r\n`, 'utf8');
+    return cmdPath;
+  }
+
+  const shPath = path.join(binDir, name);
+  fs.writeFileSync(shPath, `#!/usr/bin/env sh\nexec "${process.execPath}" "${implPath}" "$@"\n`, 'utf8');
+  fs.chmodSync(shPath, 0o755);
+  return shPath;
+}
+
+async function fetchJson(url, opts = {}) {
+  const res = await fetch(url, opts);
+  return { status: res.status, data: await res.json() };
+}
+
+test('adapters preserve full untruncated thinking text and start/end tool metadata', () => {
+  const longThinking = `Step 1: Analyze architecture\n${'A'.repeat(260)}\nStep 2: Apply fix`;
+
+  const codexReason = extractLiveEvents('codex', JSON.stringify({
+    type: 'item.completed',
+    item: { id: 'rs-1', type: 'reasoning', text: longThinking }
+  }));
+  assert.equal(codexReason.length, 1);
+  assert.equal(codexReason[0].kind, 'thinking');
+  assert.equal(codexReason[0].callId, 'rs-1');
+  assert.ok(codexReason[0].text.length <= 140);
+  assert.equal(codexReason[0].fullText, longThinking);
+
+  const codexCmdStart = extractLiveEvents('codex', JSON.stringify({
+    type: 'item.started',
+    item: { id: 'cmd-1', type: 'command_execution', command: 'npm test' }
+  }));
+  assert.equal(codexCmdStart[0].phase, 'start');
+  assert.equal(codexCmdStart[0].callId, 'cmd-1');
+  assert.equal(codexCmdStart[0].toolName, 'shell');
+
+  const codexCmdEnd = extractLiveEvents('codex', JSON.stringify({
+    type: 'item.completed',
+    item: { id: 'cmd-1', type: 'command_execution', command: 'npm test', exit_code: 0, aggregated_output: 'ok 10/10' }
+  }));
+  assert.equal(codexCmdEnd[0].phase, 'end');
+  assert.equal(codexCmdEnd[0].callId, 'cmd-1');
+  assert.equal(codexCmdEnd[0].toolOutput, 'ok 10/10');
+
+  const claudeUse = extractLiveEvents('claude', JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'thinking', thinking: longThinking },
+        { type: 'tool_use', id: 'tu-1', name: 'Read', input: { file_path: 'src/a.js' } }
+      ]
+    }
+  }));
+  assert.equal(claudeUse[0].fullText, longThinking);
+  assert.equal(claudeUse[1].callId, 'tu-1');
+  assert.equal(claudeUse[1].phase, 'start');
+  assert.equal(claudeUse[1].toolName, 'Read');
+
+  const claudeRes = extractLiveEvents('claude', JSON.stringify({
+    type: 'user',
+    message: {
+      content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'file body', is_error: false }]
+    }
+  }));
+  assert.equal(claudeRes.length, 1);
+  assert.equal(claudeRes[0].phase, 'end');
+  assert.equal(claudeRes[0].callId, 'tu-1');
+  assert.equal(claudeRes[0].toolOutput, 'file body');
+  assert.equal(claudeRes[0].quietStderr, true);
+
+  const piDelta = extractLiveEvents('pi', JSON.stringify({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Thinking part 1 ' }
+  }));
+  assert.equal(piDelta.length, 1);
+  assert.equal(piDelta[0].kind, 'thinking');
+  assert.equal(piDelta[0].phase, 'delta');
+  assert.equal(piDelta[0].quietStderr, true);
+});
+
+test('runWorker writes structured events.jsonl with pre-assigned runId and serves them via monitor HTTP+SSE API', async () => {
+  const tmp = makeTempDir('aw-mon-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'codex',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const outIdx = args.indexOf('-o');
+const outFile = outIdx !== -1 ? args[outIdx + 1] : null;
+fs.readFileSync(0, 'utf8');
+
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-mon-1' }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Detailed reasoning:\\nLine 1\\nLine 2\\n' + 'X'.repeat(200) } }));
+console.log(JSON.stringify({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'echo hi' } }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'echo hi', exit_code: 0, aggregated_output: 'hi' } }));
+fs.writeFileSync(path.join(process.cwd(), 'app.txt'), 'hello monitor\\n', 'utf8');
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'f1', type: 'file_change', changes: [{ kind: 'update', path: 'app.txt' }] } }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Updated app.txt cleanly.' } }));
+if (outFile) fs.writeFileSync(outFile, 'Updated app.txt cleanly.', 'utf8');
+`
+  );
+
+  const prevRunDir = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  const server = await startMonitorServer({ baseDir: runBaseDir, port: 0, writeMonitorFile: false, pollIntervalMs: 100 });
+  try {
+    const res = await runWorker({
+      runId: 'preassigned-run-001',
+      agentId: 'codex',
+      cwd: repoDir,
+      promptText: 'Update app.txt',
+      homeDir,
+      envPath: binDir
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.runId, 'preassigned-run-001');
+    assert.ok(fs.existsSync(res.artifacts.eventsLog));
+
+    const evs = readStructuredEvents(getRunDir('preassigned-run-001', runBaseDir));
+    assert.ok(evs.events.length >= 6);
+    const thinkEv = evs.events.find((e) => e.kind === 'thinking');
+    assert.ok(thinkEv);
+    assert.ok(thinkEv.fullText.includes('X'.repeat(200)));
+
+    // Incremental read with afterSeq
+    const inc = readStructuredEvents(getRunDir('preassigned-run-001', runBaseDir), { afterSeq: thinkEv.seq });
+    assert.ok(inc.events.every((e) => e.seq > thinkEv.seq));
+
+    // HTTP endpoints
+    const htmlRes = await fetch(`${server.url}/`);
+    assert.equal(htmlRes.status, 200);
+    const htmlText = await htmlRes.text();
+    assert.match(htmlText, /agent-dispatch Monitor/);
+
+    const ov = await fetchJson(`${server.url}/api/overview`);
+    assert.equal(ov.status, 200);
+    assert.equal(ov.data.runs.length, 1);
+    assert.equal(ov.data.runs[0].runId, 'preassigned-run-001');
+    assert.equal(ov.data.runs[0].status, 'completed');
+
+    const apiEvs = await fetchJson(`${server.url}/api/runs/preassigned-run-001/events?afterSeq=0`);
+    assert.equal(apiEvs.status, 200);
+    assert.equal(apiEvs.data.events.length, evs.events.length);
+
+    const apiDiff = await fetchJson(`${server.url}/api/runs/preassigned-run-001/diff`);
+    assert.equal(apiDiff.status, 200);
+    assert.match(apiDiff.data.diff, /\+hello monitor/);
+
+    // Verify SSE stream delivers initial overview event
+    const sseChunk = await new Promise((resolve, reject) => {
+      const req = http.get(`${server.url}/api/stream`, (streamRes) => {
+        let buf = '';
+        streamRes.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          if (buf.includes('event: overview')) {
+            req.destroy();
+            resolve(buf);
+          }
+        });
+      });
+      req.on('error', (err) => {
+        if (err.code !== 'ECONNRESET') reject(err);
+      });
+      setTimeout(() => {
+        req.destroy();
+        reject(new Error('SSE timeout'));
+      }, 3000);
+    });
+    assert.match(sseChunk, /event: overview/);
+    assert.match(sseChunk, /preassigned-run-001/);
+
+    // Direct store helpers
+    assert.equal(getRunDetail('preassigned-run-001', { baseDir: runBaseDir }).status, 'completed');
+    assert.match(getRunDiff('preassigned-run-001', { baseDir: runBaseDir }).diff, /hello monitor/);
+    assert.equal(listRunsAndBatches({ baseDir: runBaseDir }).runs.length, 1);
+  } finally {
+    await server.close();
+    if (prevRunDir === undefined) delete process.env.AGENT_DISPATCH_RUN_DIR;
+    else process.env.AGENT_DISPATCH_RUN_DIR = prevRunDir;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('requestAbortRun terminates an active worker cleanly and records aborted status', async () => {
+  const tmp = makeTempDir('aw-abort-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'codex',
+    `
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-slow' }));
+setTimeout(() => {
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'finished late' } }));
+}, 15000);
+`
+  );
+
+  const prevRunDir = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    const runPromise = runWorker({
+      runId: 'abort-target-1',
+      agentId: 'codex',
+      cwd: repoDir,
+      promptText: 'Run slowly',
+      homeDir,
+      envPath: binDir
+    });
+
+    // Wait briefly until state.json shows running + workerPid
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const detail = getRunDetail('abort-target-1', { baseDir: runBaseDir });
+      if (detail && detail.status === 'running') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    const abortRes = requestAbortRun({ runId: 'abort-target-1', reason: 'Stop test', baseDir: runBaseDir });
+    assert.equal(abortRes.ok, true);
+
+    const workerRes = await runPromise;
+    assert.equal(workerRes.ok, false);
+    assert.equal(workerRes.aborted, true);
+
+    const detail = getRunDetail('abort-target-1', { baseDir: runBaseDir });
+    assert.equal(detail.status, 'aborted');
+    assert.equal(detail.aborted, true);
+  } finally {
+    if (prevRunDir === undefined) delete process.env.AGENT_DISPATCH_RUN_DIR;
+    else process.env.AGENT_DISPATCH_RUN_DIR = prevRunDir;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('runBatch with pre-assigned batchId populates live batch state and tasks in event store', async () => {
+  const tmp = makeTempDir('aw-batch-mon-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'pi',
+    `
+console.log(JSON.stringify({ type: 'agent_start' }));
+console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Planning batch task' }, { type: 'text', text: 'Batch subtask done' }] } }));
+`
+  );
+
+  const prevRunDir = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    const res = await runBatch({
+      batchId: 'batch-custom-99',
+      cwd: repoDir,
+      isolation: 'workspace',
+      homeDir,
+      envPath: binDir,
+      tasks: [
+        { id: 't1', agent: 'pi', prompt: 'Task 1' },
+        { id: 't2', agent: 'pi', prompt: 'Task 2' }
+      ]
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.batchId, 'batch-custom-99');
+
+    const { batches } = listRunsAndBatches({ baseDir: runBaseDir });
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0].batchId, 'batch-custom-99');
+    assert.equal(batches[0].status, 'completed');
+    assert.equal(batches[0].tasks.length, 2);
+    assert.ok(batches[0].tasks.every((t) => t.status === 'completed' && t.runId));
+  } finally {
+    if (prevRunDir === undefined) delete process.env.AGENT_DISPATCH_RUN_DIR;
+    else process.env.AGENT_DISPATCH_RUN_DIR = prevRunDir;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('environment detectors recognize Herdr and Antigravity env vars', () => {
+  assert.equal(isHerdrEnv({ HERDR_ENV: '1' }), true);
+  assert.equal(isHerdrEnv({ HC_TERMINAL_ID: 'term-1' }), true);
+  assert.equal(isHerdrEnv({}), false);
+
+  assert.equal(isAntigravityEnv({ AGENT_DISPATCH_HOST: 'antigravity' }), true);
+  assert.equal(isAntigravityEnv({ ANTIGRAVITY_LS_ADDRESS: 'localhost:5387' }), true);
+  assert.equal(isAntigravityEnv({}), false);
+});
+
+test('Antigravity MCP App server handles initialize, tools/list, resources/read, and live tool calls', async () => {
+  const tmp = makeTempDir('aw-mcp-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'codex',
+    `
+import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+const outIdx = args.indexOf('-o');
+const outFile = outIdx !== -1 ? args[outIdx + 1] : null;
+fs.readFileSync(0, 'utf8');
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'rs-mcp', type: 'reasoning', text: 'MCP thinking full trace' } }));
+fs.writeFileSync(path.join(process.cwd(), 'app.txt'), 'mcp-updated\\n', 'utf8');
+if (outFile) fs.writeFileSync(outFile, 'mcp ok', 'utf8');
+`
+  );
+
+  const prevRunDir = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    // 1. Handshake & capabilities
+    const initResp = handleJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, { baseDir: runBaseDir });
+    assert.equal(initResp.result.capabilities.resources.subscribe, false);
+    assert.equal(initResp.result.serverInfo.name, 'agent-dispatch-monitor');
+
+    const pingResp = handleJsonRpcMessage({ jsonrpc: '2.0', id: 2, method: 'ping' }, { baseDir: runBaseDir });
+    assert.deepEqual(pingResp.result, {});
+
+    // 2. Tools list & visibility metadata
+    const toolsResp = handleJsonRpcMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, { baseDir: runBaseDir });
+    const tools = toolsResp.result.tools;
+    const watchTool = tools.find((t) => t.name === 'watch_dispatch');
+    const openTool = tools.find((t) => t.name === 'open_dispatch_monitor');
+    const eventsTool = tools.find((t) => t.name === 'dispatch_get_events');
+    assert.equal(watchTool._meta.ui.resourceUri, INLINE_UI_URI);
+    assert.equal(openTool._meta.ui.resourceUri, MONITOR_UI_URI);
+    assert.equal(openTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
+    assert.deepEqual(eventsTool._meta.ui.visibility, ['app']);
+
+    // 3. Resources list & read (inline vs full HTML)
+    const resList = handleJsonRpcMessage({ jsonrpc: '2.0', id: 4, method: 'resources/list' }, { baseDir: runBaseDir });
+    assert.equal(resList.result.resources.length, 2);
+    const inlineRead = handleJsonRpcMessage({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: INLINE_UI_URI } }, { baseDir: runBaseDir });
+    assert.equal(inlineRead.result.contents[0].mimeType, MCP_APP_MIME);
+    assert.match(inlineRead.result.contents[0].text, /__AGENT_DISPATCH_SURFACE__="inline"/);
+    const fullRead = handleJsonRpcMessage({ jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri: MONITOR_UI_URI } }, { baseDir: runBaseDir });
+    assert.match(fullRead.result.contents[0].text, /__AGENT_DISPATCH_SURFACE__="full"/);
+
+    // 4. Run a worker and verify MCP tool queries return structured data
+    await runWorker({
+      runId: 'mcp-run-1',
+      agentId: 'codex',
+      cwd: repoDir,
+      promptText: 'Update for MCP',
+      homeDir,
+      envPath: binDir
+    });
+
+    const watchCall = handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'watch_dispatch', arguments: { runId: 'mcp-run-1' } }
+    }, { baseDir: runBaseDir });
+    assert.equal(watchCall.result.structuredContent.surface, 'inline');
+    assert.equal(watchCall.result.structuredContent.focus.runId, 'mcp-run-1');
+    assert.equal(watchCall.result.structuredContent.runs.length, 1);
+    assert.ok(watchCall.result.structuredContent.initialEvents['mcp-run-1']);
+    assert.ok(watchCall.result.structuredContent.initialEvents['mcp-run-1'].events.some((e) => e.fullText === 'MCP thinking full trace'));
+    assert.equal(resList.result.resources.find((r) => r.uri === INLINE_UI_URI)._meta['com.google.antigravity/ui'].scrollable, false);
+
+    const evCall = handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'dispatch_get_events', arguments: { runId: 'mcp-run-1', afterSeq: 0 } }
+    }, { baseDir: runBaseDir });
+    assert.ok(evCall.result.structuredContent.events.some((e) => e.fullText === 'MCP thinking full trace'));
+
+    const diffCall = handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: { name: 'dispatch_get_diff', arguments: { runId: 'mcp-run-1' } }
+    }, { baseDir: runBaseDir });
+    assert.match(diffCall.result.structuredContent.diff, /\+mcp-updated/);
+  } finally {
+    if (prevRunDir === undefined) delete process.env.AGENT_DISPATCH_RUN_DIR;
+    else process.env.AGENT_DISPATCH_RUN_DIR = prevRunDir;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('installAntigravityPlugin installs standalone MCP App bundle and respects --no-plugin', () => {
+  const tmp = makeTempDir('aw-plugin-');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(path.join(homeDir, '.gemini', 'config'), { recursive: true });
+
+  // parseArgs includes antigravity plugin target in global mode when antigravity is detected
+  const withPlugin = parseArgs([], { homeDir, cwd: tmp });
+  assert.equal(withPlugin.pluginTargets.length, 1);
+  assert.equal(
+    withPlugin.pluginTargets[0].targetDir,
+    path.join(homeDir, '.gemini', 'config', 'plugins', 'agent-dispatch')
+  );
+
+  // --no-plugin skips it
+  const withoutPlugin = parseArgs(['--no-plugin'], { homeDir, cwd: tmp });
+  assert.equal(withoutPlugin.pluginTargets.length, 0);
+
+  // Workspace mode skips global plugin
+  const wsMode = parseArgs(['--workspace', tmp, '--agent', 'antigravity'], { homeDir, cwd: tmp });
+  assert.equal(wsMode.pluginTargets.length, 0);
+
+  // Standalone plugin installation copies server, shared event-store, and shared UI HTML
+  const pluginDir = withPlugin.pluginTargets[0].targetDir;
+  const first = installAntigravityPlugin({ targetDir: pluginDir });
+  assert.equal(first.action, 'installed');
+  assert.ok(fs.existsSync(path.join(pluginDir, 'plugin.json')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'mcp_config.json')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'mcp-server.mjs')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'event-store.mjs')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'app.html')));
+
+  // Verify standalone installed mcp-server.mjs boots & responds to initialize over stdio
+  const installedServer = path.join(pluginDir, 'server', 'mcp-server.mjs');
+  const probe = spawnSync(
+    process.execPath,
+    [installedServer],
+    {
+      input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: INLINE_UI_URI } })}\n`,
+      encoding: 'utf8',
+      windowsHide: true
+    }
+  );
+  assert.equal(probe.status, 0, `standalone mcp-server failed: ${probe.stderr}`);
+  const lines = probe.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].result.serverInfo.name, 'agent-dispatch-monitor');
+  assert.match(lines[1].result.contents[0].text, /agent-dispatch Monitor/);
+
+  // Idempotent update & clean uninstall
+  const second = installAntigravityPlugin({ targetDir: pluginDir });
+  assert.equal(second.action, 'updated');
+  const removed = uninstallAntigravityPlugin({ targetDir: pluginDir });
+  assert.equal(removed.action, 'uninstalled');
+  assert.equal(fs.existsSync(pluginDir), false);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('runWorker coalesces high-frequency thinking deltas, suppresses benign pi session warning, and UI uses clean block flow without emojis or theme toggle', async () => {
+  const uiHtml = fs.readFileSync(path.resolve('skills/agent-dispatch/scripts/ui/app.html'), 'utf8');
+  assert.match(uiHtml, /\.timeline-scroll\s*\{[\s\S]*?display:\s*block;/);
+  assert.doesNotMatch(uiHtml, /btnTheme/);
+  assert.doesNotMatch(uiHtml, /[💭🔧✏️💬🚀🏁✅❌⚠️🛑▶️]/u);
+
+  const tmp = makeTempDir('aw-coalesce-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  createFakeCli(
+    binDir,
+    'pi',
+    `
+console.error("Warning: No project session found with id '11111111-2222-3333-4444-555555555555'; creating a new session with that id.");
+console.log(JSON.stringify({ type: 'agent_start' }));
+for (const word of ['Let', ' me', ' inspect', ' twenty', ' tokens', ' quickly', ' without', ' flooding', ' disk', '.']) {
+  console.log(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: word } }));
+}
+console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Let me inspect twenty tokens quickly without flooding disk.' }, { type: 'text', text: 'Done!' }] } }));
+`
+  );
+
+  const prevRunDir = process.env.AGENT_DISPATCH_RUN_DIR;
+  process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+  try {
+    const res = await runWorker({
+      runId: 'coalesce-run-1',
+      agentId: 'pi',
+      cwd: repoDir,
+      promptText: 'Test delta coalescing',
+      homeDir,
+      envPath: binDir
+    });
+    assert.equal(res.ok, true);
+
+    const { events } = readStructuredEvents(getRunDir('coalesce-run-1', runBaseDir));
+    const deltaEvents = events.filter((e) => e.kind === 'thinking' && e.phase === 'delta');
+    assert.equal(deltaEvents.length, 1, 'rapid token-by-token deltas should coalesce into 1 chunk');
+    assert.equal(deltaEvents[0].fullText, 'Let me inspect twenty tokens quickly without flooding disk.');
+
+    const stderrWarnings = events.filter((e) => e.kind === 'stderr');
+    assert.equal(stderrWarnings.length, 0, 'benign pi fresh-session warning should be suppressed');
+  } finally {
+    if (prevRunDir === undefined) delete process.env.AGENT_DISPATCH_RUN_DIR;
+    else process.env.AGENT_DISPATCH_RUN_DIR = prevRunDir;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

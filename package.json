@@ -1,6 +1,6 @@
 {
   "name": "agent-dispatch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Universal agent skill for planning and reviewing code while dispatching implementation to a user-selected local coding agent.",
   "license": "MIT",
   "type": "module",
@@ -10,7 +10,8 @@
   },
   "files": [
     "scripts/install.mjs",
-    "skills/agent-dispatch"
+    "skills/agent-dispatch",
+    "plugins/antigravity"
   ],
   "engines": {
     "node": ">=20.0.0"

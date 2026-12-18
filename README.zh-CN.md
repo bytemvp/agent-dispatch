@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-一个**通用、跨宿主**的 Coding Agent 调度工作流 Skill（适用于 **Claude Code、Codex CLI、Antigravity、OpenCode、pi、omp、GitHub Copilot CLI、Qwen Code、Cursor** 等所有支持 Agent Skills 的工具）：由**当前宿主 Agent** 负责**调研代码、制定实施方案、Code Review 与独立验证**；到具体编码实施阶段时，支持**单任务委派**或**大任务拆分并行委派**（可不同子任务混搭不同 Agent，或同一 Agent 多开并行，各自运行在隔离的 Git worktree 中），并在 Review 发现问题时自动针对失败子任务返工闭环。
+一个**通用、跨宿主**的 Coding Agent 调度工作流 **Skill**（内置零依赖本地 Web 监控台，并附带可选的 **Antigravity 原生 MCP App 监控插件**；适用于 **Claude Code、Codex CLI、Antigravity、OpenCode、pi、omp、GitHub Copilot CLI、Qwen Code、Cursor、Herdr / Sheprd** 等所有支持 Agent Skills 的工具）：由**当前宿主 Agent** 负责**调研代码、制定实施方案、Code Review 与独立验证**；到具体编码实施阶段时，支持**单任务委派**或**大任务拆分并行委派**（可不同子任务混搭不同 Agent，或同一 Agent 多开并行，各自运行在隔离的 Git worktree 中），并在 Review 发现问题时自动针对失败子任务返工闭环。
 
 ## 核心工作流
 
@@ -36,19 +36,24 @@
 
 前置依赖：Node.js >= 20，以及至少一个本地 coding agent CLI（例如 `pi`、`omp`、`codex`、`claude`、`opencode`、`agy`、`copilot`、`qwen`）。
 
-### 方式一：使用 `skills` CLI（标准 Agent Skills 生态）
+### 方式一：使用 `skills` CLI（标准 Agent Skills 生态，仅装纯 Skill）
 
 ```bash
 npx skills add bytemvp/agent-dispatch
 ```
 
-### 方式二：使用内置多 Agent 智能安装器（推荐，自动覆盖本机已安装的所有 Agent）
+> 说明：纯 Skill 本身即包含完整调度能力与跨宿主本地 Web 监控台；若使用 **Antigravity** 并希望一并安装对话内嵌 / 侧边栏原生 MCP App 插件，请使用下方「方式二」。
 
-无参数运行时，安装器会自动安装到跨工具标准目录 `~/.agents/skills/agent-dispatch`，并同步安装到本机已探测到的 Agent 目录（Claude Code、Codex、Antigravity、OpenCode、pi、omp、GitHub Copilot CLI、Qwen Code、Cursor），同时输出本机可用的 Worker CLI 列表；重复运行即原地升级：
+### 方式二：使用内置多 Agent 智能安装器（推荐，自动覆盖本机已安装的所有 Agent 与 Antigravity 插件）
+
+无参数运行时，安装器会自动安装到跨工具标准目录 `~/.agents/skills/agent-dispatch`，同步安装到本机已探测到的 Agent 目录（Claude Code、Codex、Antigravity、OpenCode、pi、omp、GitHub Copilot CLI、Qwen Code、Cursor），并在检测到 Antigravity 时自动同步安装配套 MCP App 监控插件（`~/.gemini/config/plugins/agent-dispatch`），同时输出本机可用的 Worker CLI 列表；重复运行即原地热更新：
 
 ```bash
-# 全局自动探测并安装到本机已有的所有 Agent 目录
+# 全局自动探测并安装到本机已有的所有 Agent 目录（含 Antigravity 原生监控插件）
 npx -y --allow-git=all github:bytemvp/agent-dispatch
+
+# 安装时跳过 Antigravity MCP App 插件（仅装纯 Skill）
+npx -y --allow-git=all github:bytemvp/agent-dispatch --no-plugin
 
 # 仅安装到指定 Agent（支持逗号分隔或 all）
 npx -y --allow-git=all github:bytemvp/agent-dispatch --agent claude,codex
@@ -63,7 +68,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 # 仅安装到当前项目的 .agents/skills/agent-dispatch（可搭配 --agent claude,cursor 等）
 npx -y --allow-git=all github:bytemvp/agent-dispatch --project .
 
-# 卸载 skill（加 --with-rule / --remove-rule 可精准清理规则块，不破坏原有配置）
+# 卸载 skill 与配套插件（加 --with-rule / --remove-rule 可精准清理规则块，不破坏原有配置）
 npx -y --allow-git=all github:bytemvp/agent-dispatch --uninstall --with-rule
 ```
 
@@ -91,7 +96,7 @@ node scripts/install.mjs --uninstall
 | `agents`（始终包含） | `~/.agents/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | 标记块写入 `~/.agents/AGENTS.md` / `<ws>/AGENTS.md` |
 | `claude` | `~/.claude/skills/agent-dispatch` | `<ws>/.claude/skills/agent-dispatch` | 标记块写入 `~/.claude/CLAUDE.md` / `<ws>/CLAUDE.md` |
 | `codex` | `~/.codex/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | 标记块写入 `~/.codex/AGENTS.md` / `<ws>/AGENTS.md` |
-| `antigravity` | `~/.gemini/config/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | 独立文件 `~/.gemini/config/rules/agent-dispatch.md` / `<ws>/.agents/rules/agent-dispatch.md` |
+| `antigravity` | `~/.gemini/config/skills/agent-dispatch`（同时自动安装插件 `~/.gemini/config/plugins/agent-dispatch`，可用 `--no-plugin` 跳过） | `<ws>/.agents/skills/agent-dispatch` | 独立文件 `~/.gemini/config/rules/agent-dispatch.md` / `<ws>/.agents/rules/agent-dispatch.md` |
 | `opencode` | `~/.config/opencode/skills/agent-dispatch` | `<ws>/.opencode/skills/agent-dispatch` | 标记块写入 `~/.config/opencode/AGENTS.md` / `<ws>/AGENTS.md` |
 | `pi` | `~/.pi/agent/skills/agent-dispatch` | `<ws>/.pi/skills/agent-dispatch` | 标记块写入 `~/.pi/agent/AGENTS.md` / `<ws>/AGENTS.md` |
 | `omp` | `~/.omp/agent/skills/agent-dispatch` | `<ws>/.omp/skills/agent-dispatch` | 标记块写入 `~/.omp/agent/AGENTS.md` / `<ws>/AGENTS.md` |
@@ -134,12 +139,34 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-apply --batch-id <batchId>
 node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
 ```
 
-## 实时进度可见性
+## 实时进度可见性与可视化监控窗口
 
-派发任务给外部 Agent 后，执行过程不再是黑盒：
-- **终端 / 命令卡片实时流**：`dispatch.mjs run` 会实时解析各 Agent 的流式 JSON 事件（`codex` / `pi` / `omp` / `opencode` / `copilot` 的 JSONL 及 `claude` / `agy` / `qwen` 的 `stream-json`），将思考摘要、工具调用、命令执行、文件改动实时打印到 `stderr`（同时保持 `stdout` 为纯净 JSON，可通过 `--quiet` 关闭）。
-- **宿主渐进增强播报**：当宿主支持后台任务超时唤醒或状态栏（如 `NotificationTimeoutSeconds`、`manage_task`、`update_focus`）时，会自动同步最新进度并播报阶段进展；普通终端宿主直接等待执行结束即可。
-- **操作轨迹回放**：所有步骤会实时写入 `artifacts.progressLog`，并在返回 JSON 中附带结构化 `activityLog`，交付总结时一并呈现外部 Agent 的关键操作轨迹。
+派发任务给外部 Agent 后，执行过程不再是黑盒。`agent-dispatch` 核心是**纯 Skill + 零依赖本地监控服务**，并额外为 Antigravity 提供可选的配套 MCP App 插件，三层共享同一套极简纯标签 UI（无杂乱 Emoji、完整思考流、合并工具卡片、Markdown 回复渲染、主从视图 ↔ 多列并行泳道切换、代码 Diff 预览与一键中止）：
+
+| 使用宿主 | 监控窗口展示方式 | 是否需要插件 |
+| :--- | :--- | :--- |
+| **Antigravity** | 对话内嵌无滚动条轻量实时流（`watch_dispatch`）+ 右侧边栏 / 左侧全局面板（`open_dispatch_monitor`），点击文件直达编辑器 | 自动安装配套插件（`~/.gemini/config/plugins/agent-dispatch`） |
+| **Herdr / Sheprd** | 自动拉起本地单实例服务（`127.0.0.1:47821`），并调用 `sheprd browser open --beside --no-focus` 在终端旁分栏打开 | 无需插件（纯 Skill） |
+| **Claude Code / Codex / Cursor / OpenCode / pi / omp / 桌面客户端 / 终端** | 自动拉起单实例本地 HTTP+SSE Web 监控台并单标签复用打开（已有页面在线时自动切换焦点、不重复弹窗，空闲自动退出） | 无需插件（纯 Skill） |
+
+核心机制与常用命令：
+- **统一结构化事件流 (`events.jsonl`)**：`dispatch.mjs run` / `run-batch` 实时解析并自动合并高频思考增量，完整保留思考过程、工具起止与入参/输出、文件变更与耗时，同时保持 `stderr` 实时流与 `stdout` 纯净 JSON 100% 兼容。
+- **独立监控与进程控制命令**：
+  ```bash
+  # 手动启动/打开本地 Web 监控台（不自动弹浏览器可加 --no-open）
+  node skills/agent-dispatch/scripts/dispatch.mjs ui
+
+  # 查看指定 run 的结构化事件流
+  node skills/agent-dispatch/scripts/dispatch.mjs events --run-id <runId>
+
+  # 干净中止正在执行的单个任务或并行批次
+  node skills/agent-dispatch/scripts/dispatch.mjs abort --run-id <runId>
+  node skills/agent-dispatch/scripts/dispatch.mjs abort --batch-id <batchId>
+
+  # 派发时按需控制监控窗口行为（--no-open-ui 仅后台启动服务不弹窗；--no-ui 完全关闭）
+  node skills/agent-dispatch/scripts/dispatch.mjs run --agent codex --cwd . --prompt-file brief.md --no-open-ui
+  ```
+- **操作轨迹回放**：所有步骤会实时写入 `artifacts.progressLog` 与 `artifacts.eventsLog`，并在返回 JSON 中附带结构化 `activityLog`，交付总结时一并呈现外部 Agent 的关键操作轨迹。
 
 ## 自定义配置与模型档位
 
@@ -153,7 +180,13 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
     "maxAutoFixRounds": 2,
     "permissionMode": "workspace-write",
     "isolation": "workspace",
-    "timeoutSeconds": 900
+    "timeoutSeconds": 900,
+    "ui": {
+      "enabled": true,
+      "autoOpen": true,
+      "port": 47821,
+      "idleTimeoutSeconds": 1800
+    }
   },
   "profiles": {
     "codex-high": {

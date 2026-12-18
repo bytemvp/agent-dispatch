@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "monitor": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/mcp-server.mjs"
+      ],
+      "tools": {
+        "watch_dispatch": {
+          "eager": true
+        },
+        "open_dispatch_monitor": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

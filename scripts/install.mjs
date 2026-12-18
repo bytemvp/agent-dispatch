@@ -9,6 +9,11 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 export const SKILL_NAME = 'agent-dispatch';
 const SOURCE_SKILL_DIR = path.join(REPO_ROOT, 'skills', SKILL_NAME);
+export const SOURCE_ANTIGRAVITY_PLUGIN_DIR = path.join(REPO_ROOT, 'plugins', 'antigravity');
+
+export function getAntigravityPluginDir(homeDir = os.homedir()) {
+  return path.join(homeDir, '.gemini', 'config', 'plugins', SKILL_NAME);
+}
 
 export const RULE_START_MARKER = '<!-- agent-dispatch:start -->';
 export const RULE_END_MARKER = '<!-- agent-dispatch:end -->';
@@ -434,6 +439,7 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
     force: false,
     withRule: false,
     removeRule: false,
+    plugin: true,
     detect: true,
     listAgents: false,
     help: false
@@ -454,6 +460,8 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
       opts.withRule = true;
     } else if (arg === '--remove-rule') {
       opts.removeRule = true;
+    } else if (arg === '--no-plugin') {
+      opts.plugin = false;
     } else if (arg === '--no-detect') {
       opts.detect = false;
     } else if (arg === '--list-agents') {
@@ -493,6 +501,14 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
   }
 
   const plan = resolveInstallPlan(opts, { homeDir });
+  const shouldManageAgPlugin =
+    plan.scope === 'global' &&
+    opts.plugin !== false &&
+    (plan.selectedAgents.includes('antigravity') ||
+      (opts.uninstall && opts.agents.length === 0 && pathExistsOrSymlink(getAntigravityPluginDir(homeDir))));
+  const pluginTargets = shouldManageAgPlugin
+    ? [{ id: 'antigravity', targetDir: getAntigravityPluginDir(homeDir) }]
+    : [];
 
   return {
     ...opts,
@@ -500,6 +516,7 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
     selectedAgents: plan.selectedAgents,
     skillTargets: plan.skillTargets,
     ruleTargets: plan.ruleTargets,
+    pluginTargets,
     target: plan.skillTargets[0]?.targetDir || null,
     detectCwd: opts.workspace || path.resolve(cwd)
   };
@@ -613,6 +630,70 @@ export function installSkill({
 }
 
 export function uninstallSkill({ targetDir = getDefaultTargetDir() } = {}) {
+  if (!pathExistsOrSymlink(targetDir)) {
+    return { action: 'not-installed', targetDir };
+  }
+  removeExisting(targetDir);
+  return { action: 'uninstalled', targetDir };
+}
+
+function isManagedPluginTarget(targetPath) {
+  try {
+    const stat = fs.lstatSync(targetPath);
+    if (stat.isSymbolicLink()) return true;
+    return fs.existsSync(path.join(targetPath, 'plugin.json'));
+  } catch {
+    return false;
+  }
+}
+
+export function installAntigravityPlugin({
+  sourcePluginDir = SOURCE_ANTIGRAVITY_PLUGIN_DIR,
+  sourceSkillDir = SOURCE_SKILL_DIR,
+  targetDir = getAntigravityPluginDir(),
+  force = false
+} = {}) {
+  if (!fs.existsSync(path.join(sourcePluginDir, 'plugin.json'))) {
+    throw new Error(`Source Antigravity plugin not found at ${sourcePluginDir}`);
+  }
+  fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+
+  let existed = false;
+  if (pathExistsOrSymlink(targetDir)) {
+    existed = true;
+    const isSymlink = fs.lstatSync(targetDir).isSymbolicLink();
+    if (!force && !isManagedPluginTarget(targetDir)) {
+      throw new Error(`Plugin target already exists at ${targetDir}. Re-run with --force or --uninstall first.`);
+    }
+    if (isSymlink) {
+      removeExisting(targetDir);
+    }
+  }
+
+  fs.cpSync(sourcePluginDir, targetDir, { recursive: true, force: true });
+
+  // Copy shared event store and UI HTML so the installed plugin is completely standalone
+  const sharedDir = path.join(targetDir, 'server', 'shared');
+  fs.mkdirSync(sharedDir, { recursive: true });
+  const eventStoreSrc = path.join(sourceSkillDir, 'scripts', 'event-store.mjs');
+  const uiHtmlSrc = path.join(sourceSkillDir, 'scripts', 'ui', 'app.html');
+  if (fs.existsSync(eventStoreSrc)) {
+    fs.copyFileSync(eventStoreSrc, path.join(sharedDir, 'event-store.mjs'));
+  }
+  if (fs.existsSync(uiHtmlSrc)) {
+    fs.copyFileSync(uiHtmlSrc, path.join(sharedDir, 'app.html'));
+  }
+
+  return {
+    action: existed ? 'updated' : 'installed',
+    mode: 'copy',
+    sourceDir: sourcePluginDir,
+    targetDir,
+    pluginFile: path.join(targetDir, 'plugin.json')
+  };
+}
+
+export function uninstallAntigravityPlugin({ targetDir = getAntigravityPluginDir() } = {}) {
   if (!pathExistsOrSymlink(targetDir)) {
     return { action: 'not-installed', targetDir };
   }
@@ -760,6 +841,7 @@ Options:
   --copy             Copy skill files into target directory (default; best cross-platform compatibility)
   --link             Use symlink/junction mode instead of copying
   --force            Overwrite existing non-skill target directory
+  --no-plugin        Skip installing/uninstalling the Antigravity MCP App monitor plugin
   --no-detect        Skip post-install local worker CLI detection
   --uninstall        Uninstall the skill (combine with --with-rule/--remove-rule to also remove rules)
   -h, --help         Show this help message`);
@@ -790,6 +872,12 @@ async function main() {
       agents: entry.agents,
       ...uninstallSkill({ targetDir: entry.targetDir })
     }));
+    const plugins = opts.pluginTargets.length > 0
+      ? opts.pluginTargets.map((p) => ({
+          id: p.id,
+          ...uninstallAntigravityPlugin({ targetDir: p.targetDir })
+        }))
+      : null;
     let rules = null;
     if (opts.withRule || opts.removeRule) {
       rules = opts.ruleTargets.map((r) => ({
@@ -804,6 +892,7 @@ async function main() {
           scope: opts.scope,
           selectedAgents: opts.selectedAgents,
           targets,
+          ...(plugins ? { plugins } : {}),
           ...(rules ? { rules } : {})
         },
         null,
@@ -822,6 +911,18 @@ async function main() {
       force: opts.force
     })
   }));
+
+  const plugins = opts.pluginTargets.length > 0
+    ? opts.pluginTargets.map((p) => ({
+        id: p.id,
+        ...installAntigravityPlugin({
+          sourcePluginDir: SOURCE_ANTIGRAVITY_PLUGIN_DIR,
+          sourceSkillDir: SOURCE_SKILL_DIR,
+          targetDir: p.targetDir,
+          force: opts.force
+        })
+      }))
+    : null;
 
   let rules = null;
   if (opts.withRule) {
@@ -852,6 +953,7 @@ async function main() {
         scope: opts.scope,
         selectedAgents: opts.selectedAgents,
         targets,
+        ...(plugins ? { plugins } : {}),
         ...(rules ? { rules } : {}),
         ...(detected ? { detected } : {})
       },

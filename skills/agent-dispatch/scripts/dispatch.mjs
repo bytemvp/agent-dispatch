@@ -13,8 +13,36 @@ import {
   extractLiveEvents
 } from './adapters/index.mjs';
 import { summarizeInline } from './adapters/shared.mjs';
+import {
+  appendStructuredEvent,
+  getBatchDir,
+  getEventsFilePath,
+  getLastEventSeq,
+  getRunDir,
+  getRunsBaseDir,
+  readControlState,
+  readStructuredEvents,
+  requestAbortBatch,
+  requestAbortRun,
+  safeWriteJson
+} from './event-store.mjs';
+import {
+  DEFAULT_IDLE_TIMEOUT_SEC,
+  DEFAULT_UI_PORT,
+  ensureMonitorDaemon
+} from './monitor.mjs';
 
-export { BUILTIN_ADAPTERS, buildInvocation, parseAdapterOutput, extractLiveEvents };
+export {
+  BUILTIN_ADAPTERS,
+  buildInvocation,
+  parseAdapterOutput,
+  extractLiveEvents,
+  getRunsBaseDir,
+  requestAbortRun,
+  requestAbortBatch,
+  readStructuredEvents,
+  ensureMonitorDaemon
+};
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -26,7 +54,13 @@ export const DEFAULT_CONFIG = {
     parallelIsolation: 'worktree',
     maxConcurrency: 3,
     timeoutSeconds: 900,
-    hideBuiltins: []
+    hideBuiltins: [],
+    ui: {
+      enabled: true,
+      autoOpen: true,
+      port: DEFAULT_UI_PORT,
+      idleTimeoutSeconds: DEFAULT_IDLE_TIMEOUT_SEC
+    }
   },
   profiles: {},
   customAgents: []
@@ -107,7 +141,11 @@ function mergeCustomAgents(baseList = [], overrideList = []) {
 
 export function mergeConfigs(...configs) {
   const merged = {
-    defaults: { ...DEFAULT_CONFIG.defaults, hideBuiltins: [...DEFAULT_CONFIG.defaults.hideBuiltins] },
+    defaults: {
+      ...DEFAULT_CONFIG.defaults,
+      hideBuiltins: [...DEFAULT_CONFIG.defaults.hideBuiltins],
+      ui: { ...DEFAULT_CONFIG.defaults.ui }
+    },
     profiles: {},
     customAgents: []
   };
@@ -120,7 +158,11 @@ export function mergeConfigs(...configs) {
         ...cfg.defaults,
         hideBuiltins: Array.isArray(cfg.defaults.hideBuiltins)
           ? [...cfg.defaults.hideBuiltins]
-          : merged.defaults.hideBuiltins
+          : merged.defaults.hideBuiltins,
+        ui: {
+          ...merged.defaults.ui,
+          ...(cfg.defaults.ui && typeof cfg.defaults.ui === 'object' ? cfg.defaults.ui : {})
+        }
       };
     }
     if (cfg.profiles && typeof cfg.profiles === 'object') {
@@ -161,13 +203,6 @@ export function loadConfig({
       explicit: explicitCfg ? explicitPath : null
     }
   };
-}
-
-export function getRunsBaseDir() {
-  if (process.env.AGENT_DISPATCH_RUN_DIR) {
-    return path.resolve(process.env.AGENT_DISPATCH_RUN_DIR);
-  }
-  return path.join(os.tmpdir(), 'agent-dispatch', 'runs');
 }
 
 function runGit(args, cwd) {
@@ -352,7 +387,10 @@ export function spawnWorkerProcess({
   onStdoutLine = null,
   onStderrLine = null,
   heartbeatMs = 0,
-  onHeartbeat = null
+  onHeartbeat = null,
+  onSpawn = null,
+  checkAbort = null,
+  abortPollMs = 400
 }) {
   return new Promise((resolve) => {
     const ext = path.extname(resolvedPath).toLowerCase();
@@ -397,7 +435,16 @@ export function spawnWorkerProcess({
     let stdoutLineBuf = '';
     let stderrLineBuf = '';
     let timedOut = false;
+    let aborted = false;
     let lastActivityAt = Date.now();
+
+    if (typeof onSpawn === 'function' && child.pid) {
+      try {
+        onSpawn(child.pid);
+      } catch {
+        // ignore callback error
+      }
+    }
 
     const flushLines = (buf, cb) => {
       if (!cb) return '';
@@ -438,9 +485,25 @@ export function spawnWorkerProcess({
       heartbeatTimer.unref();
     }
 
+    let abortTimer = null;
+    if (typeof checkAbort === 'function' && abortPollMs > 0) {
+      abortTimer = setInterval(() => {
+        try {
+          if (!aborted && checkAbort()) {
+            aborted = true;
+            killProcessTree(child);
+          }
+        } catch {
+          // ignore abort check error
+        }
+      }, abortPollMs);
+      abortTimer.unref();
+    }
+
     const clearTimers = () => {
       clearTimeout(timer);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (abortTimer) clearInterval(abortTimer);
     };
 
     const timer = setTimeout(() => {
@@ -453,6 +516,7 @@ export function spawnWorkerProcess({
       resolve({
         exitCode: 1,
         timedOut: false,
+        aborted,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: `${Buffer.concat(stderrChunks).toString('utf8')}\n${err.message}`.trim()
       });
@@ -460,6 +524,13 @@ export function spawnWorkerProcess({
 
     child.on('close', (code) => {
       clearTimers();
+      if (!aborted && typeof checkAbort === 'function') {
+        try {
+          if (checkAbort()) aborted = true;
+        } catch {
+          // ignore
+        }
+      }
       if (onStdoutLine && stdoutLineBuf.trim()) {
         onStdoutLine(stdoutLineBuf);
       }
@@ -467,8 +538,9 @@ export function spawnWorkerProcess({
         onStderrLine(stderrLineBuf);
       }
       resolve({
-        exitCode: typeof code === 'number' ? code : (timedOut ? 124 : 1),
+        exitCode: aborted ? 130 : (typeof code === 'number' ? code : (timedOut ? 124 : 1)),
         timedOut,
+        aborted,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8')
       });
@@ -662,6 +734,8 @@ export async function runWorker({
   agentId,
   cwd,
   promptText,
+  runId: requestedRunId = null,
+  batchId = null,
   taskId = null,
   resumeRunId = null,
   isolation = null,
@@ -673,7 +747,8 @@ export async function runWorker({
   platform = process.platform,
   streamProgress = false,
   onProgress = null,
-  heartbeatMs = 15000
+  heartbeatMs = 15000,
+  uiMode = 'off'
 }) {
   const resolvedCwd = path.resolve(cwd);
   if (!fs.existsSync(resolvedCwd)) {
@@ -696,7 +771,7 @@ export async function runWorker({
     isResume = true;
     if (!agentId) agentId = state.agentId;
   } else {
-    runId = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    runId = requestedRunId || `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     runDir = path.join(getRunsBaseDir(), runId);
     statePath = path.join(runDir, 'state.json');
     fs.mkdirSync(runDir, { recursive: true });
@@ -723,6 +798,7 @@ export async function runWorker({
     : (isolation || detection.defaults.isolation || 'workspace');
   const effectivePermission = permissionMode || detection.defaults.permissionMode || 'workspace-write';
   const effectiveTimeoutSec = Number(timeoutSeconds || detection.defaults.timeoutSeconds || 900);
+  const effectiveBatchId = batchId || (isResume ? state.batchId || null : null);
 
   let execCwd = isResume ? state.execCwd : resolvedCwd;
   let worktreeDir = isResume ? state.worktreeDir : null;
@@ -748,10 +824,21 @@ export async function runWorker({
   const stdoutLogPath = path.join(runDir, `round-${round}-stdout.log`);
   const stderrLogPath = path.join(runDir, `round-${round}-stderr.log`);
   const progressLogPath = path.join(runDir, `round-${round}-progress.log`);
+  const eventsLogPath = getEventsFilePath(runDir);
   const diffPatchPath = path.join(runDir, `round-${round}-diff.patch`);
 
   fs.writeFileSync(promptFile, promptText, 'utf8');
   fs.writeFileSync(progressLogPath, '', 'utf8');
+
+  // Clear any prior abort flag on fresh resume round
+  const controlPath = path.join(runDir, 'control.json');
+  if (fs.existsSync(controlPath)) {
+    try {
+      fs.unlinkSync(controlPath);
+    } catch {
+      // ignore
+    }
+  }
 
   const baseline = captureGitBaseline(execCwd);
   const initialBaseline = isResume ? (state.initialBaseline || baseline) : baseline;
@@ -768,9 +855,145 @@ export async function runWorker({
   });
 
   const startMs = Date.now();
+  const startedAtIso = new Date(startMs).toISOString();
+  const promptPreview = summarizeInline(promptText, 160);
+  let eventSeq = isResume ? getLastEventSeq(runDir) : 0;
+  let lastStateFlushMs = 0;
+
+  const liveState = {
+    runId,
+    batchId: effectiveBatchId,
+    taskId: effectiveTaskId,
+    agentId: agentEntry.id,
+    adapter: agentEntry.adapter,
+    sessionId: isResume ? (state.sessionId || null) : null,
+    cwd: resolvedCwd,
+    execCwd,
+    worktreeDir,
+    isolation: effectiveIsolation,
+    permissionMode: effectivePermission,
+    round,
+    status: 'running',
+    runnerPid: process.pid,
+    workerPid: null,
+    startedAt: startedAtIso,
+    finishedAt: null,
+    updatedAt: startedAtIso,
+    promptPreview,
+    lastStepText: '',
+    lastStepKind: '',
+    eventCount: eventSeq,
+    initialBaseline,
+    mainBaselineAtStart,
+    seededDirtyFiles,
+    worktreeCleaned: isResume ? Boolean(state.worktreeCleaned) : false,
+    history: isResume && Array.isArray(state.history) ? [...state.history] : []
+  };
+  safeWriteJson(statePath, liveState);
+
+  let monitorUrl = null;
+  const uiCfg = detection.defaults.ui || DEFAULT_CONFIG.defaults.ui;
+  if (uiMode !== 'off' && uiCfg.enabled !== false) {
+    try {
+      const mon = await ensureMonitorDaemon({
+        baseDir: getRunsBaseDir(),
+        port: Number(uiCfg.port || DEFAULT_UI_PORT),
+        idleTimeoutSeconds: Number(uiCfg.idleTimeoutSeconds || DEFAULT_IDLE_TIMEOUT_SEC),
+        runId,
+        autoOpen: uiMode === 'open' ? true : uiMode === 'headless' ? false : uiCfg.autoOpen !== false
+      });
+      if (mon && mon.ok) {
+        monitorUrl = mon.url;
+        if (streamProgress) {
+          process.stderr.write(`[monitor] 🖥️ 实时进度面板: ${monitorUrl}\n`);
+        }
+      }
+    } catch {
+      // Never block worker execution if monitor fails to start
+    }
+  }
+
+  const flushLiveState = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastStateFlushMs < 500) return;
+    lastStateFlushMs = now;
+    liveState.updatedAt = new Date(now).toISOString();
+    liveState.eventCount = eventSeq;
+    safeWriteJson(statePath, liveState);
+  };
+
   const activityLog = [];
-  const emitProgress = (kind, icon, text, { record = true } = {}) => {
+  let pendingDelta = null;
+  let pendingDeltaTimer = null;
+
+  const flushPendingDelta = () => {
+    if (pendingDeltaTimer) {
+      clearTimeout(pendingDeltaTimer);
+      pendingDeltaTimer = null;
+    }
+    if (!pendingDelta) return;
+    const item = pendingDelta;
+    pendingDelta = null;
+    eventSeq += 1;
+    appendStructuredEvent(runDir, {
+      seq: eventSeq,
+      elapsedMs: item.elapsedMs,
+      round,
+      runId,
+      batchId: effectiveBatchId,
+      taskId: effectiveTaskId,
+      agentId: agentEntry.id,
+      kind: item.kind,
+      phase: 'delta',
+      ...(item.callId ? { callId: item.callId } : {}),
+      icon: item.icon,
+      text: summarizeInline(item.fullText, 140),
+      fullText: item.fullText
+    });
+    liveState.lastStepText = summarizeInline(item.fullText, 140);
+    liveState.lastStepKind = item.kind;
+    flushLiveState(false);
+  };
+
+  const emitProgress = (kind, icon, text, options = {}) => {
+    const {
+      record = true,
+      quietStderr = false,
+      persistStructured = true,
+      phase = 'instant',
+      callId = null,
+      fullText = null,
+      toolName = null,
+      toolInput = null,
+      toolOutput = null,
+      files = null,
+      exitCode = null,
+      isError = false
+    } = options;
     const elapsedMs = Date.now() - startMs;
+
+    // Coalesce high-frequency streaming deltas (e.g. token-by-token thinking_delta)
+    if (persistStructured && phase === 'delta' && quietStderr && fullText) {
+      if (pendingDelta && pendingDelta.kind === kind && pendingDelta.callId === callId) {
+        pendingDelta.fullText += fullText;
+        pendingDelta.elapsedMs = elapsedMs;
+      } else {
+        flushPendingDelta();
+        pendingDelta = { kind, icon, callId, fullText, elapsedMs };
+      }
+      if (pendingDelta.fullText.length >= 480) {
+        flushPendingDelta();
+      } else if (!pendingDeltaTimer) {
+        pendingDeltaTimer = setTimeout(flushPendingDelta, 120);
+        pendingDeltaTimer.unref();
+      }
+      return;
+    }
+
+    if (persistStructured && kind !== 'heartbeat') {
+      flushPendingDelta();
+    }
+
     const line = formatProgressLine({
       agentId: agentEntry.id,
       round,
@@ -779,6 +1002,37 @@ export async function runWorker({
       text,
       taskId: effectiveTaskId
     });
+
+    if (persistStructured && kind !== 'heartbeat') {
+      eventSeq += 1;
+      appendStructuredEvent(runDir, {
+        seq: eventSeq,
+        elapsedMs,
+        round,
+        runId,
+        batchId: effectiveBatchId,
+        taskId: effectiveTaskId,
+        agentId: agentEntry.id,
+        kind,
+        phase,
+        ...(callId ? { callId } : {}),
+        icon,
+        text,
+        ...(fullText ? { fullText } : {}),
+        ...(toolName ? { toolName } : {}),
+        ...(toolInput ? { toolInput } : {}),
+        ...(toolOutput ? { toolOutput } : {}),
+        ...(Array.isArray(files) && files.length ? { files } : {}),
+        ...(typeof exitCode === 'number' ? { exitCode } : {}),
+        ...(isError ? { isError: true } : {})
+      });
+      liveState.lastStepText = text;
+      liveState.lastStepKind = kind;
+      flushLiveState(false);
+    }
+
+    if (quietStderr) return;
+
     if (record) {
       activityLog.push({
         elapsedMs,
@@ -808,23 +1062,36 @@ export async function runWorker({
     cwd: execCwd,
     stdinText: invocation.stdinText,
     timeoutMs: effectiveTimeoutSec * 1000,
+    onSpawn: (pid) => {
+      liveState.workerPid = pid;
+      flushLiveState(true);
+    },
+    checkAbort: () => {
+      if (readControlState(runDir).abortRequested) return true;
+      if (effectiveBatchId && readControlState(getBatchDir(effectiveBatchId)).abortRequested) return true;
+      return false;
+    },
     onStdoutLine: (line) => {
       const events = extractLiveEvents(agentEntry.adapter, line);
       for (const item of events) {
-        emitProgress(item.kind, item.icon, item.text);
+        emitProgress(item.kind, item.icon, item.text, item);
       }
     },
     onStderrLine: (line) => {
       const summary = summarizeInline(line, 160);
-      if (summary) {
-        emitProgress('stderr', '⚠️', summary);
+      if (!summary) return;
+      // Suppress benign fresh-session notice emitted by pi/omp on round 1
+      if (/No project session found with id ['"][^'"]+['"]; creating a new session with that id/i.test(summary)) {
+        return;
       }
+      emitProgress('stderr', '⚠️', summary, { fullText: line });
     },
     heartbeatMs: (streamProgress || onProgress) ? heartbeatMs : 0,
     onHeartbeat: () => {
-      emitProgress('heartbeat', '⏳', '正在思考/执行中...', { record: false });
+      emitProgress('heartbeat', '⏳', '正在思考/执行中...', { record: false, persistStructured: false });
     }
   });
+  flushPendingDelta();
   const durationMs = Date.now() - startMs;
 
   fs.writeFileSync(stdoutLogPath, proc.stdout, 'utf8');
@@ -843,37 +1110,44 @@ export async function runWorker({
   }
 
   const gitChanges = collectGitChanges(execCwd, baseline, diffPatchPath);
+  const runOk = proc.exitCode === 0 && !proc.timedOut && !proc.aborted;
+  const finalStatus = proc.aborted ? 'aborted' : (runOk ? 'completed' : 'failed');
 
   emitProgress(
-    proc.exitCode === 0 && !proc.timedOut ? 'done' : 'error',
-    proc.exitCode === 0 && !proc.timedOut ? '🏁' : '❌',
-    proc.timedOut
-      ? `执行超时 (${effectiveTimeoutSec}s)`
-      : `执行结束 (exit ${proc.exitCode}, 修改 ${gitChanges.changedFiles.length} 个文件, 新增 ${gitChanges.newUntrackedFiles.length} 个文件)`
+    proc.aborted ? 'abort' : (runOk ? 'done' : 'error'),
+    proc.aborted ? '🛑' : (runOk ? '🏁' : '❌'),
+    proc.aborted
+      ? '任务已被用户中止'
+      : proc.timedOut
+        ? `执行超时 (${effectiveTimeoutSec}s)`
+        : gitChanges.isGitRepo
+          ? `执行结束 (exit ${proc.exitCode}, 修改 ${gitChanges.changedFiles.length} 个文件, 新增 ${gitChanges.newUntrackedFiles.length} 个文件)`
+          : `执行结束 (exit ${proc.exitCode})`
   );
 
+  const finishedAtIso = new Date().toISOString();
   const nextState = {
-    runId,
-    taskId: effectiveTaskId,
-    agentId: agentEntry.id,
-    adapter: agentEntry.adapter,
+    ...liveState,
     sessionId: parsed.sessionId || null,
-    cwd: resolvedCwd,
-    execCwd,
-    worktreeDir,
-    isolation: effectiveIsolation,
-    permissionMode: effectivePermission,
-    round,
-    initialBaseline,
-    mainBaselineAtStart,
-    seededDirtyFiles,
-    worktreeCleaned: isResume ? Boolean(state.worktreeCleaned) : false,
+    status: finalStatus,
+    ok: runOk,
+    aborted: Boolean(proc.aborted),
+    timedOut: Boolean(proc.timedOut),
+    exitCode: proc.exitCode,
+    durationMs,
+    finishedAt: finishedAtIso,
+    updatedAt: finishedAtIso,
+    eventCount: eventSeq,
+    latestChangedFiles: gitChanges.changedFiles,
+    latestNewUntrackedFiles: gitChanges.newUntrackedFiles,
+    diffStat: gitChanges.diffStat,
     history: [
       ...(isResume && Array.isArray(state.history) ? state.history : []),
       {
         round,
         exitCode: proc.exitCode,
         timedOut: proc.timedOut,
+        aborted: Boolean(proc.aborted),
         durationMs,
         sessionId: parsed.sessionId || null,
         changedFiles: gitChanges.changedFiles,
@@ -881,11 +1155,12 @@ export async function runWorker({
       }
     ]
   };
-  fs.writeFileSync(statePath, JSON.stringify(nextState, null, 2), 'utf8');
+  safeWriteJson(statePath, nextState);
 
   return {
-    ok: proc.exitCode === 0 && !proc.timedOut,
+    ok: runOk,
     runId,
+    ...(effectiveBatchId ? { batchId: effectiveBatchId } : {}),
     ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}),
     round,
     agentId: agentEntry.id,
@@ -896,7 +1171,9 @@ export async function runWorker({
     execCwd,
     exitCode: proc.exitCode,
     timedOut: proc.timedOut,
+    aborted: Boolean(proc.aborted),
     durationMs,
+    ...(monitorUrl ? { monitorUrl } : {}),
     lastMessage: truncateText(parsed.lastMessage, 4000),
     stderrPreview: truncateText(proc.stderr.trim(), 1500),
     changedFiles: gitChanges.changedFiles,
@@ -913,6 +1190,7 @@ export async function runWorker({
       stdoutLog: stdoutLogPath,
       stderrLog: stderrLogPath,
       progressLog: progressLogPath,
+      eventsLog: eventsLogPath,
       diffFile: gitChanges.diffFile
     }
   };
@@ -1056,6 +1334,7 @@ export function cleanWorktree({ runId }) {
 export async function runBatch({
   cwd,
   tasks,
+  batchId: requestedBatchId = null,
   concurrency = null,
   isolation = null,
   permissionMode = null,
@@ -1066,7 +1345,8 @@ export async function runBatch({
   platform = process.platform,
   streamProgress = false,
   onProgress = null,
-  heartbeatMs = 15000
+  heartbeatMs = 15000,
+  uiMode = 'off'
 }) {
   if (!Array.isArray(tasks) || tasks.length === 0) {
     throw new Error('Batch requires a non-empty tasks array.');
@@ -1135,7 +1415,7 @@ export async function runBatch({
   );
   const actualConcurrency = Math.min(maxConcurrency, normalizedTasks.length);
 
-  const batchId = `batch-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const batchId = requestedBatchId || `batch-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const batchDir = path.join(getRunsBaseDir(), 'batches', batchId);
   const batchProgressPath = path.join(batchDir, 'batch-progress.log');
   const batchStatePath = path.join(batchDir, 'batch-state.json');
@@ -1143,6 +1423,56 @@ export async function runBatch({
   fs.writeFileSync(batchProgressPath, '', 'utf8');
 
   const startMs = Date.now();
+  const createdAtIso = new Date(startMs).toISOString();
+  const liveBatchTasks = normalizedTasks.map((t) => ({
+    taskId: t.taskId,
+    agentId: t.agentId,
+    runId: null,
+    status: 'queued',
+    ok: false,
+    execCwd: null
+  }));
+
+  const flushBatchState = (extra = {}) => {
+    safeWriteJson(batchStatePath, {
+      batchId,
+      cwd: resolvedCwd,
+      isolation: effectiveIsolation,
+      isolationFallback,
+      concurrency: actualConcurrency,
+      status: 'running',
+      runnerPid: process.pid,
+      createdAt: createdAtIso,
+      updatedAt: new Date().toISOString(),
+      cleaned: false,
+      tasks: liveBatchTasks,
+      ...extra
+    });
+  };
+  flushBatchState();
+
+  let monitorUrl = null;
+  const uiCfg = detection.defaults.ui || DEFAULT_CONFIG.defaults.ui;
+  if (uiMode !== 'off' && uiCfg.enabled !== false) {
+    try {
+      const mon = await ensureMonitorDaemon({
+        baseDir: getRunsBaseDir(),
+        port: Number(uiCfg.port || DEFAULT_UI_PORT),
+        idleTimeoutSeconds: Number(uiCfg.idleTimeoutSeconds || DEFAULT_IDLE_TIMEOUT_SEC),
+        batchId,
+        autoOpen: uiMode === 'open' ? true : uiMode === 'headless' ? false : uiCfg.autoOpen !== false
+      });
+      if (mon && mon.ok) {
+        monitorUrl = mon.url;
+        if (streamProgress) {
+          process.stderr.write(`[monitor] 🖥️ 实时进度面板: ${monitorUrl}\n`);
+        }
+      }
+    } catch {
+      // Never block batch execution if monitor fails to start
+    }
+  }
+
   const emitBatchLine = (icon, text) => {
     const elapsedMs = Date.now() - startMs;
     const line = `[batch ${formatElapsed(elapsedMs)}] ${icon} ${text}`;
@@ -1176,9 +1506,35 @@ export async function runBatch({
       nextIndex += 1;
 
       const task = normalizedTasks[idx];
+      if (readControlState(batchDir).abortRequested) {
+        liveBatchTasks[idx].status = 'aborted';
+        flushBatchState();
+        results[idx] = {
+          ok: false,
+          aborted: true,
+          taskId: task.taskId,
+          agentId: task.agentId,
+          runId: null,
+          isolation: effectiveIsolation,
+          error: 'Batch aborted before task started',
+          changedFiles: [],
+          newUntrackedFiles: [],
+          preExistingDirtyFiles: []
+        };
+        completedCount += 1;
+        continue;
+      }
+
+      const taskRunId = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      liveBatchTasks[idx].runId = taskRunId;
+      liveBatchTasks[idx].status = 'running';
+      flushBatchState();
+
       activeTaskIds.add(task.taskId);
       try {
         const res = await runWorker({
+          runId: taskRunId,
+          batchId,
           agentId: task.agentId,
           taskId: task.taskId,
           cwd: resolvedCwd,
@@ -1192,6 +1548,7 @@ export async function runBatch({
           platform,
           streamProgress,
           heartbeatMs,
+          uiMode: 'off',
           onProgress: (entry) => {
             try {
               fs.appendFileSync(batchProgressPath, `${entry.line}\n`, 'utf8');
@@ -1204,6 +1561,14 @@ export async function runBatch({
           }
         });
         results[idx] = { taskId: task.taskId, ...res };
+        liveBatchTasks[idx] = {
+          taskId: task.taskId,
+          agentId: task.agentId,
+          runId: res.runId || taskRunId,
+          status: res.aborted ? 'aborted' : (res.ok ? 'completed' : 'failed'),
+          ok: Boolean(res.ok),
+          execCwd: res.execCwd || null
+        };
       } catch (err) {
         results[idx] = {
           ok: false,
@@ -1216,16 +1581,25 @@ export async function runBatch({
           newUntrackedFiles: [],
           preExistingDirtyFiles: []
         };
+        liveBatchTasks[idx] = {
+          taskId: task.taskId,
+          agentId: task.agentId,
+          runId: null,
+          status: 'failed',
+          ok: false,
+          execCwd: null
+        };
       } finally {
         activeTaskIds.delete(task.taskId);
         completedCount += 1;
+        flushBatchState();
         const r = results[idx];
         const remaining = Array.from(activeTaskIds);
-        const statusIcon = r.ok ? '✅' : '❌';
+        const statusIcon = r.ok ? '✅' : (r.aborted ? '🛑' : '❌');
         const suffix = remaining.length > 0 ? `，进行中: ${remaining.join(', ')}` : '';
         emitBatchLine(
           statusIcon,
-          `${task.taskId}/${task.agentId} ${r.ok ? '完成' : '失败'} (${completedCount}/${normalizedTasks.length})${suffix}`
+          `${task.taskId}/${task.agentId} ${r.ok ? '完成' : (r.aborted ? '已中止' : '失败')} (${completedCount}/${normalizedTasks.length})${suffix}`
         );
       }
     }
@@ -1255,6 +1629,9 @@ export async function runBatch({
 
   const succeeded = results.filter((r) => r.ok).length;
   const failed = results.length - succeeded;
+  const abortedCount = results.filter((r) => r.aborted).length;
+  const batchStatus = abortedCount > 0 && succeeded === 0 ? 'aborted' : (failed === 0 ? 'completed' : 'failed');
+  const finishedAtIso = new Date().toISOString();
 
   const batchState = {
     batchId,
@@ -1262,17 +1639,23 @@ export async function runBatch({
     isolation: effectiveIsolation,
     isolationFallback,
     concurrency: actualConcurrency,
-    createdAt: new Date().toISOString(),
+    status: batchStatus,
+    runnerPid: process.pid,
+    createdAt: createdAtIso,
+    finishedAt: finishedAtIso,
+    updatedAt: finishedAtIso,
+    durationMs,
     cleaned: false,
     tasks: results.map((r) => ({
       taskId: r.taskId,
       agentId: r.agentId,
       runId: r.runId || null,
+      status: r.aborted ? 'aborted' : (r.ok ? 'completed' : 'failed'),
       ok: Boolean(r.ok),
       execCwd: r.execCwd || null
     }))
   };
-  fs.writeFileSync(batchStatePath, JSON.stringify(batchState, null, 2), 'utf8');
+  safeWriteJson(batchStatePath, batchState);
 
   emitBatchLine(
     failed === 0 ? '🏁' : '⚠️',
@@ -1287,6 +1670,7 @@ export async function runBatch({
     ...(isolationFallback ? { isolationFallback } : {}),
     concurrency: actualConcurrency,
     durationMs,
+    ...(monitorUrl ? { monitorUrl } : {}),
     summary: {
       total: results.length,
       succeeded,
@@ -1468,13 +1852,14 @@ export function cleanBatch({ batchId }) {
 
 function parseCliFlags(args) {
   const flags = {};
+  const booleanFlags = new Set(['force', 'help', 'quiet', 'no-ui', 'no-open-ui', 'ui', 'open', 'no-open']);
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (!arg.startsWith('--')) {
       throw new Error(`Unexpected positional argument: ${arg}`);
     }
     const key = arg.slice(2);
-    if (key === 'force' || key === 'help' || key === 'quiet') {
+    if (booleanFlags.has(key)) {
       flags[key] = true;
     } else {
       if (i + 1 >= args.length) {
@@ -1487,6 +1872,15 @@ function parseCliFlags(args) {
   return flags;
 }
 
+function resolveCliUiMode(flags) {
+  if (flags['no-ui'] || process.env.AGENT_DISPATCH_NO_UI === '1' || process.env.CI === 'true') {
+    return 'off';
+  }
+  if (flags['no-open-ui']) return 'headless';
+  if (flags.ui) return 'open';
+  return 'auto';
+}
+
 async function main() {
   const [subcommand, ...rest] = process.argv.slice(2);
   if (!subcommand || subcommand === '--help' || subcommand === '-h') {
@@ -1494,8 +1888,11 @@ async function main() {
       [
         'Usage:',
         '  dispatch.mjs detect [--cwd <dir>] [--config <path>]',
-        '  dispatch.mjs run --agent <id> --cwd <dir> (--prompt-file <path> | --prompt <text>) [--task-id <id>] [--resume-run <runId>] [--isolation workspace|worktree] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>] [--quiet]',
-        '  dispatch.mjs run-batch --manifest <path> [--cwd <dir>] [--concurrency <n>] [--isolation worktree|workspace] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>] [--quiet]',
+        '  dispatch.mjs run --agent <id> --cwd <dir> (--prompt-file <path> | --prompt <text>) [--run-id <id>] [--task-id <id>] [--resume-run <runId>] [--isolation workspace|worktree] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>] [--quiet] [--ui|--no-ui|--no-open-ui]',
+        '  dispatch.mjs run-batch --manifest <path> [--batch-id <id>] [--cwd <dir>] [--concurrency <n>] [--isolation worktree|workspace] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>] [--quiet] [--ui|--no-ui|--no-open-ui]',
+        '  dispatch.mjs ui [--port <n>] [--open|--no-open] [--run-id <id>] [--batch-id <id>] [--idle-timeout <sec>]',
+        '  dispatch.mjs abort (--run-id <runId> | --batch-id <batchId>) [--reason <text>]',
+        '  dispatch.mjs events --run-id <runId> [--after-seq <n>]',
         '  dispatch.mjs diff --run-id <runId>',
         '  dispatch.mjs worktree-apply --run-id <runId> [--force]',
         '  dispatch.mjs worktree-clean --run-id <runId>',
@@ -1507,6 +1904,48 @@ async function main() {
   }
 
   const flags = parseCliFlags(rest);
+
+  if (subcommand === 'ui') {
+    const res = await ensureMonitorDaemon({
+      baseDir: getRunsBaseDir(),
+      port: flags.port ? Number(flags.port) : DEFAULT_UI_PORT,
+      idleTimeoutSeconds: flags['idle-timeout'] ? Number(flags['idle-timeout']) : DEFAULT_IDLE_TIMEOUT_SEC,
+      runId: flags['run-id'] || null,
+      batchId: flags['batch-id'] || null,
+      autoOpen: flags['no-open'] ? false : true
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (subcommand === 'abort') {
+    if (flags['batch-id']) {
+      const res = requestAbortBatch({
+        batchId: flags['batch-id'],
+        reason: flags.reason || 'Batch aborted via CLI'
+      });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (flags['run-id']) {
+      const res = requestAbortRun({
+        runId: flags['run-id'],
+        reason: flags.reason || 'Run aborted via CLI'
+      });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    throw new Error('Missing --run-id or --batch-id');
+  }
+
+  if (subcommand === 'events') {
+    if (!flags['run-id']) throw new Error('Missing --run-id');
+    const data = readStructuredEvents(getRunDir(flags['run-id']), {
+      afterSeq: flags['after-seq'] ? Number(flags['after-seq']) : 0
+    });
+    console.log(JSON.stringify({ runId: flags['run-id'], ...data }, null, 2));
+    return;
+  }
 
   if (subcommand === 'detect') {
     const result = detectAgents({
@@ -1533,6 +1972,7 @@ async function main() {
     }
 
     const result = await runWorker({
+      runId: flags['run-id'] || null,
       agentId: flags.agent || null,
       taskId: flags['task-id'] || null,
       cwd: flags.cwd,
@@ -1542,7 +1982,8 @@ async function main() {
       permissionMode: flags.permission || null,
       timeoutSeconds: flags.timeout ? Number(flags.timeout) : null,
       configPath: flags.config || null,
-      streamProgress: !flags.quiet
+      streamProgress: !flags.quiet,
+      uiMode: resolveCliUiMode(flags)
     });
     console.log(JSON.stringify(result, null, 2));
     return;
@@ -1565,6 +2006,7 @@ async function main() {
     }));
 
     const result = await runBatch({
+      batchId: flags['batch-id'] || manifest.batchId || null,
       cwd: batchCwd,
       tasks: resolvedTasks,
       concurrency: flags.concurrency ? Number(flags.concurrency) : (manifest.concurrency || null),
@@ -1572,7 +2014,8 @@ async function main() {
       permissionMode: flags.permission || manifest.permissionMode || null,
       timeoutSeconds: flags.timeout ? Number(flags.timeout) : (manifest.timeoutSeconds || null),
       configPath: flags.config || manifest.configPath || null,
-      streamProgress: !flags.quiet
+      streamProgress: !flags.quiet,
+      uiMode: resolveCliUiMode(flags)
     });
     console.log(JSON.stringify(result, null, 2));
     return;

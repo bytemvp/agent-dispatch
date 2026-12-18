@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-A **universal, host-agnostic** coding agent workflow skill for **Claude Code, Codex CLI, Antigravity, OpenCode, pi, omp, GitHub Copilot CLI, Qwen Code, Cursor**, and any tool supporting Agent Skills.
+A **universal, host-agnostic** coding agent dispatch **Skill** (with a built-in zero-dependency local Web Monitor and an optional **Antigravity native MCP App companion plugin**) for **Claude Code, Codex CLI, Antigravity, OpenCode, pi, omp, GitHub Copilot CLI, Qwen Code, Cursor, Herdr / Sheprd**, and any tool supporting Agent Skills.
 
 Your **current host agent** acts as **Architect & Code Reviewer**—researching the codebase, drafting the implementation plan, reviewing diffs, and running independent verification—while dispatching actual coding to one or more **user-selected local coding CLIs** (`pi`, `omp`, `codex`, `claude`, `opencode`, `agy`, `copilot`, `qwen`, or custom CLI / model profiles)—either as a **single task** or as **parallel subtasks** (mixing different agents or fanning out multiple instances of the same agent in isolated Git worktrees)—with a bounded auto-rework loop when issues are found.
 
@@ -38,19 +38,24 @@ User Request
 
 Prerequisites: **Node.js >= 20** and at least one local coding agent CLI (`pi`, `omp`, `codex`, `claude`, `opencode`, `agy`, `copilot`, `qwen`, or a custom CLI).
 
-### Option 1: Install via `skills` CLI (Agent Skills ecosystem)
+### Option 1: Install via `skills` CLI (Agent Skills ecosystem, Skill-only)
 
 ```bash
 npx skills add bytemvp/agent-dispatch
 ```
 
-### Option 2: Built-in Multi-Agent Installer (Recommended)
+> Note: The standalone Skill includes full multi-agent dispatch and the cross-host local Web Monitor. If you use **Antigravity** and also want the native inline / side-pane MCP App monitor plugin installed automatically, use **Option 2** below.
 
-Running with no flags installs into the cross-agent standard directory (`~/.agents/skills/agent-dispatch`) **and** automatically syncs to every installed host agent directory detected on your machine (Claude Code, Codex, Antigravity, OpenCode, pi, omp, GitHub Copilot CLI, Qwen Code, Cursor), then prints the detected local worker CLIs. Re-running upgrades in place:
+### Option 2: Built-in Multi-Agent Installer (Recommended — Skills + Antigravity Companion Plugin)
+
+Running with no flags installs into the cross-agent standard directory (`~/.agents/skills/agent-dispatch`), syncs to every installed host agent directory detected on your machine (Claude Code, Codex, Antigravity, OpenCode, pi, omp, GitHub Copilot CLI, Qwen Code, Cursor), and automatically installs the optional Antigravity MCP App monitor plugin (`~/.gemini/config/plugins/agent-dispatch`) when Antigravity is detected. Re-running hot-updates in place:
 
 ```bash
-# Auto-detect and install globally into all locally present agent directories
+# Auto-detect and install globally into all locally present agent directories (plus Antigravity plugin)
 npx -y --allow-git=all github:bytemvp/agent-dispatch
+
+# Skip installing the Antigravity MCP App companion plugin (Skill-only)
+npx -y --allow-git=all github:bytemvp/agent-dispatch --no-plugin
 
 # Install only for specific host agent(s) (comma-separated or "all")
 npx -y --allow-git=all github:bytemvp/agent-dispatch --agent claude,codex
@@ -66,7 +71,7 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch --with-rule
 # Install into a single project (<cwd>/.agents/skills/agent-dispatch; combinable with --agent)
 npx -y --allow-git=all github:bytemvp/agent-dispatch --project .
 
-# Uninstall skill (add --with-rule / --remove-rule to cleanly strip managed rules without touching user content)
+# Uninstall skill & plugin (add --with-rule / --remove-rule to cleanly strip managed rules without touching user content)
 npx -y --allow-git=all github:bytemvp/agent-dispatch --uninstall --with-rule
 ```
 
@@ -94,7 +99,7 @@ node scripts/install.mjs --uninstall
 | `agents` (always included) | `~/.agents/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | Managed block in `~/.agents/AGENTS.md` / `<ws>/AGENTS.md` |
 | `claude` | `~/.claude/skills/agent-dispatch` | `<ws>/.claude/skills/agent-dispatch` | Managed block in `~/.claude/CLAUDE.md` / `<ws>/CLAUDE.md` |
 | `codex` | `~/.codex/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | Managed block in `~/.codex/AGENTS.md` / `<ws>/AGENTS.md` |
-| `antigravity` | `~/.gemini/config/skills/agent-dispatch` | `<ws>/.agents/skills/agent-dispatch` | Standalone `~/.gemini/config/rules/agent-dispatch.md` / `<ws>/.agents/rules/agent-dispatch.md` |
+| `antigravity` | `~/.gemini/config/skills/agent-dispatch` (also installs plugin `~/.gemini/config/plugins/agent-dispatch`; opt out via `--no-plugin`) | `<ws>/.agents/skills/agent-dispatch` | Standalone `~/.gemini/config/rules/agent-dispatch.md` / `<ws>/.agents/rules/agent-dispatch.md` |
 | `opencode` | `~/.config/opencode/skills/agent-dispatch` | `<ws>/.opencode/skills/agent-dispatch` | Managed block in `~/.config/opencode/AGENTS.md` / `<ws>/AGENTS.md` |
 | `pi` | `~/.pi/agent/skills/agent-dispatch` | `<ws>/.pi/skills/agent-dispatch` | Managed block in `~/.pi/agent/AGENTS.md` / `<ws>/AGENTS.md` |
 | `omp` | `~/.omp/agent/skills/agent-dispatch` | `<ws>/.omp/skills/agent-dispatch` | Managed block in `~/.omp/agent/AGENTS.md` / `<ws>/AGENTS.md` |
@@ -137,12 +142,34 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-apply --batch-id <batchId>
 node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
 ```
 
-## Live Progress Visibility
+## Live Progress Visibility & Visual Monitor
 
-Dispatched workers never run as a black box:
-- **Real-time stream on `stderr`**: `dispatch.mjs run` incrementally parses each adapter's streaming output (`codex` / `pi` / `omp` / `opencode` / `copilot` JSONL and `claude` / `agy` / `qwen` `stream-json`) and streams formatted single-line steps (thinking, tool calls, commands, file edits) to `stderr` while keeping `stdout` strictly valid JSON (disable streaming with `--quiet`).
-- **Progressive host enhancements**: Hosts with interactive pickers (`ask_question` / `AskUserQuestion`) or async task notifications and status bars (`NotificationTimeoutSeconds`, `manage_task`, `update_focus`) automatically use them; other hosts fall back cleanly to numbered chat choices and standard shell execution.
-- **Execution trace**: Every step is recorded in `artifacts.progressLog` and returned in `activityLog` so final summaries include an auditable trace of what the worker actually did.
+Dispatched workers never run as a black box. At its core, `agent-dispatch` is a **zero-dependency Skill with a built-in local Web Monitor**, paired with an optional **Antigravity MCP App companion plugin**. All hosts share the exact same clean, tag-based UI (no cluttered emojis, full thinking blocks, merged tool start/end cards, rendered Markdown replies, Master-Detail ↔ Multi-Column Parallel Swimlanes toggle, live Diff viewer, and 1-click Abort):
+
+| Host Environment | Monitor Surface | Plugin Required? |
+| :--- | :--- | :--- |
+| **Antigravity** | Frameless inline conversation stream (`watch_dispatch`) + Side Pane & Global Sidebar (`open_dispatch_monitor`) with direct file opening | Companion plugin auto-installed (`~/.gemini/config/plugins/agent-dispatch`) |
+| **Herdr / Sheprd** | Auto-starts singleton local server (`127.0.0.1:47821`) and opens in a split tab via `sheprd browser open --beside --no-focus` | No (pure Skill) |
+| **Claude Code / Codex / Cursor / OpenCode / pi / omp / Desktop Clients / Terminals** | Auto-starts singleton local HTTP+SSE Web Monitor and reuses a single browser tab (auto-switches focus without duplicate popups, auto-exits when idle) | No (pure Skill) |
+
+Key capabilities & CLI commands:
+- **Unified structured event stream (`events.jsonl`)**: `dispatch.mjs run` / `run-batch` captures full untruncated thinking/reasoning (with automatic delta coalescing), paired tool inputs/outputs, file edits, and timings while keeping `stderr` live lines and `stdout` JSON 100% backwards-compatible.
+- **Monitor & control CLI commands**:
+  ```bash
+  # Manually start/open the local Web Monitor (add --no-open to start headless)
+  node skills/agent-dispatch/scripts/dispatch.mjs ui
+
+  # Inspect structured events for a run
+  node skills/agent-dispatch/scripts/dispatch.mjs events --run-id <runId>
+
+  # Cleanly abort an active single run or parallel batch
+  node skills/agent-dispatch/scripts/dispatch.mjs abort --run-id <runId>
+  node skills/agent-dispatch/scripts/dispatch.mjs abort --batch-id <batchId>
+
+  # Control UI behavior per run (--no-open-ui starts server without opening browser; --no-ui disables it)
+  node skills/agent-dispatch/scripts/dispatch.mjs run --agent codex --cwd . --prompt-file brief.md --no-open-ui
+  ```
+- **Execution trace**: Every step is recorded in `artifacts.progressLog` and `artifacts.eventsLog`, and returned in `activityLog` for auditable final summaries.
 
 ## Configuration & Model Profiles
 
@@ -156,7 +183,13 @@ Example (`~/.agents/agent-dispatch.json`):
     "maxAutoFixRounds": 2,
     "permissionMode": "workspace-write",
     "isolation": "workspace",
-    "timeoutSeconds": 900
+    "timeoutSeconds": 900,
+    "ui": {
+      "enabled": true,
+      "autoOpen": true,
+      "port": 47821,
+      "idleTimeoutSeconds": 1800
+    }
   },
   "profiles": {
     "codex-high": {

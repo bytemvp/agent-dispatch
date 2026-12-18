@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 
 import {
+  extractFullText,
   extractTextContent,
+  formatDetail,
   parseJsonLines,
   summarizeInline,
   summarizeToolInput
@@ -40,30 +42,77 @@ export function parsePiOutput({ raw, initialSessionId, lastMessage: initialLastM
 export function extractPiLiveEvents(ev) {
   const out = [];
   if (ev.type === 'agent_start') {
-    out.push({ kind: 'start', icon: '🚀', text: '开始执行任务' });
+    out.push({ kind: 'start', phase: 'instant', icon: '🚀', text: '开始执行任务' });
   } else if (ev.type === 'tool_execution_start') {
     const name = ev.toolName || ev.name || 'tool';
-    const hint = summarizeToolInput(ev.args || ev.input);
-    out.push({ kind: 'tool', icon: '🔧', text: `工具 ${name}${hint ? `: ${hint}` : ''}` });
-  } else if (ev.type === 'tool_execution_end' && ev.isError) {
+    const rawInput = ev.args || ev.input;
+    const hint = summarizeToolInput(rawInput);
+    out.push({
+      kind: 'tool',
+      phase: 'start',
+      callId: ev.toolCallId || ev.callId || ev.id || null,
+      toolName: name,
+      toolInput: formatDetail(rawInput),
+      icon: '🔧',
+      text: `工具 ${name}${hint ? `: ${hint}` : ''}`
+    });
+  } else if (ev.type === 'tool_execution_end') {
     const name = ev.toolName || ev.name || 'tool';
-    const msg = summarizeInline(extractTextContent(ev.result || ev.error), 110);
-    out.push({ kind: 'error', icon: '❌', text: `工具失败 ${name}${msg ? `: ${msg}` : ''}` });
+    const isError = Boolean(ev.isError);
+    const output = formatDetail(extractTextContent(ev.result || ev.error) || ev.result || ev.error);
+    const msg = summarizeInline(output, 110);
+    out.push({
+      kind: isError ? 'error' : 'tool',
+      phase: 'end',
+      callId: ev.toolCallId || ev.callId || ev.id || null,
+      toolName: name,
+      toolOutput: output,
+      isError,
+      quietStderr: !isError,
+      icon: isError ? '❌' : '✅',
+      text: isError ? `工具失败 ${name}${msg ? `: ${msg}` : ''}` : `工具完成 ${name}${msg ? `: ${msg}` : ''}`
+    });
+  } else if (ev.type === 'message_update' && ev.assistantMessageEvent) {
+    const ame = ev.assistantMessageEvent;
+    if (ame.type === 'thinking_delta' && typeof ame.delta === 'string' && ame.delta) {
+      out.push({
+        kind: 'thinking',
+        phase: 'delta',
+        callId: ame.contentIndex != null ? `pi-think-${ame.contentIndex}` : 'pi-think',
+        quietStderr: true,
+        icon: '💭',
+        text: summarizeInline(ame.delta, 140),
+        fullText: ame.delta
+      });
+    }
   } else if (ev.type === 'message_end' && ev.message?.role === 'assistant') {
     const content = ev.message.content;
     if (Array.isArray(content)) {
-      for (const block of content) {
+      for (let i = 0; i < content.length; i += 1) {
+        const block = content[i];
         if (block?.type === 'thinking') {
-          const t = summarizeInline(block.thinking || block.text, 140);
-          if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+          const fullText = extractFullText(block.thinking || block.text);
+          const t = summarizeInline(fullText, 140);
+          if (t) {
+            out.push({
+              kind: 'thinking',
+              phase: 'end',
+              callId: `pi-think-${i}`,
+              icon: '💭',
+              text: t,
+              fullText
+            });
+          }
         } else if (block?.type === 'text') {
-          const t = summarizeInline(block.text, 140);
-          if (t) out.push({ kind: 'message', icon: '💬', text: t });
+          const fullText = extractFullText(block.text);
+          const t = summarizeInline(fullText, 140);
+          if (t) out.push({ kind: 'message', phase: 'end', icon: '💬', text: t, fullText });
         }
       }
     } else {
-      const t = summarizeInline(extractTextContent(ev.message), 140);
-      if (t) out.push({ kind: 'message', icon: '💬', text: t });
+      const fullText = extractFullText(ev.message);
+      const t = summarizeInline(fullText, 140);
+      if (t) out.push({ kind: 'message', phase: 'end', icon: '💬', text: t, fullText });
     }
   }
   return out;

@@ -1,0 +1,15 @@
+{
+  "name": "agent-dispatch",
+  "displayName": "Agent Dispatch",
+  "version": "0.3.0",
+  "description": "Live inline & side-pane execution monitor for agent-dispatch delegated local coding agents (streaming thinking blocks, merged tool calls, parallel swimlanes, diffs, and abort controls).",
+  "logo": "assets/logo.svg",
+  "license": "MIT",
+  "keywords": [
+    "agent-dispatch",
+    "monitor",
+    "mcp-app",
+    "multi-agent",
+    "workflow"
+  ]
+}

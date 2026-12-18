@@ -34,6 +34,31 @@ export function summarizeInline(text, maxLen = 140) {
   return `${cleaned.slice(0, maxLen - 1)}…`;
 }
 
+export function extractFullText(value, maxChars = 65536) {
+  const raw = typeof value === 'string' ? value : extractTextContent(value);
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars)}\n… [truncated, ${trimmed.length} chars]`;
+}
+
+export function formatDetail(value, maxChars = 16384) {
+  if (value === null || value === undefined) return '';
+  let text = '';
+  if (typeof value === 'string') {
+    text = value.trim();
+  } else {
+    try {
+      text = JSON.stringify(value, null, 2);
+    } catch {
+      text = String(value);
+    }
+  }
+  if (!text) return '';
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n… [truncated, ${text.length} chars]`;
+}
+
 export function summarizeToolInput(input) {
   if (input === null || input === undefined) return '';
   if (typeof input === 'string') return summarizeInline(input, 110);

@@ -4,7 +4,9 @@ import {
 } from './claude.mjs';
 import {
   buildPromptArg,
+  extractFullText,
   extractTextContent,
+  formatDetail,
   summarizeInline,
   summarizeToolInput
 } from './shared.mjs';
@@ -52,38 +54,86 @@ function extractAgyLiveEvents(ev) {
   const out = [];
   if (ev.event === 'init') {
     const sid = ev.conversation_id || ev.session_id || '';
-    out.push({ kind: 'start', icon: '🚀', text: `会话已启动${sid ? ` (${sid})` : ''}` });
+    out.push({ kind: 'start', phase: 'instant', icon: '🚀', text: `会话已启动${sid ? ` (${sid})` : ''}` });
     return out;
   }
   if (ev.event === 'step_update' && ev.step_update && typeof ev.step_update === 'object') {
     const step = ev.step_update;
     const stype = step.step_type || '';
     const state = String(step.state || '').toUpperCase();
+    const callId = step.step_index != null ? `agy-step-${step.step_index}` : null;
     if (stype === 'user_input' || stype === 'system_message' || stype === 'agent_response') {
       return out;
     }
     if (stype === 'thinking' || stype === 'reasoning') {
-      const t = summarizeInline(step.text || step.thinking || step.summary, 140);
-      if (t) out.push({ kind: 'thinking', icon: '💭', text: t });
+      const fullText = extractFullText(step.text_delta || step.text || step.thinking || step.summary);
+      const t = summarizeInline(fullText, 140);
+      const isDelta = Boolean(step.text_delta && state !== 'DONE' && state !== 'COMPLETED');
+      if (t) {
+        out.push({
+          kind: 'thinking',
+          phase: isDelta ? 'delta' : 'end',
+          callId,
+          quietStderr: isDelta,
+          icon: '💭',
+          text: t,
+          fullText
+        });
+      }
       return out;
     }
     const label = step.tool_name || step.name || stype || 'step';
-    const hint = summarizeToolInput(step.tool_input || step.input || step.args || step.command || step.path || step.summary);
+    const rawInput = step.tool_input || step.input || step.args || step.command || step.path || step.summary;
+    const hint = summarizeToolInput(rawInput);
     if (state === 'ERROR' || state === 'FAILED') {
-      const errText = summarizeInline(step.error || step.message || hint, 120);
-      out.push({ kind: 'error', icon: '❌', text: `步骤失败 ${label}${errText ? `: ${errText}` : ''}` });
+      const errFull = formatDetail(step.error || step.message || rawInput);
+      const errText = summarizeInline(errFull, 120);
+      out.push({
+        kind: 'error',
+        phase: 'end',
+        callId,
+        toolName: label,
+        toolInput: formatDetail(rawInput),
+        toolOutput: errFull,
+        isError: true,
+        icon: '❌',
+        text: `步骤失败 ${label}${errText ? `: ${errText}` : ''}`
+      });
+    } else if (state === 'DONE' || state === 'COMPLETED') {
+      const outDetail = formatDetail(step.output || step.result || step.summary);
+      out.push({
+        kind: 'tool',
+        phase: 'end',
+        callId,
+        toolName: label,
+        toolInput: formatDetail(rawInput),
+        toolOutput: outDetail,
+        isError: false,
+        quietStderr: true,
+        icon: '✅',
+        text: `步骤完成 ${label}`
+      });
     } else if (state === 'ACTIVE' || state === 'RUNNING' || state === 'STARTED' || !state) {
-      out.push({ kind: 'tool', icon: '🔧', text: `工具 ${label}${hint ? `: ${hint}` : ''}` });
+      out.push({
+        kind: 'tool',
+        phase: 'start',
+        callId,
+        toolName: label,
+        toolInput: formatDetail(rawInput),
+        icon: '🔧',
+        text: `工具 ${label}${hint ? `: ${hint}` : ''}`
+      });
     }
     return out;
   }
   if (ev.event === 'result' && ev.result && typeof ev.result === 'object') {
     const status = ev.result.status || 'SUCCESS';
-    const resp = summarizeInline(ev.result.response || '', 140);
+    const fullText = extractFullText(ev.result.response || '');
+    const resp = summarizeInline(fullText, 140);
     if (status !== 'SUCCESS') {
-      out.push({ kind: 'error', icon: '❌', text: `执行失败 (${status})${resp ? `: ${resp}` : ''}` });
+      out.push({ kind: 'error', phase: 'end', isError: true, icon: '❌', text: `执行失败 (${status})${resp ? `: ${resp}` : ''}`, fullText });
     } else if (resp) {
-      out.push({ kind: 'message', icon: '💬', text: resp });
+      out.push({ kind: 'message', phase: 'end', icon: '💬', text: resp, fullText });
     }
     return out;
   }

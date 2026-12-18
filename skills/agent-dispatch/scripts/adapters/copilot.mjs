@@ -1,6 +1,8 @@
 import {
   buildPromptArg,
+  extractFullText,
   extractTextContent,
+  formatDetail,
   parseJsonLines,
   summarizeInline,
   summarizeToolInput
@@ -90,38 +92,54 @@ export const copilotAdapter = {
   extractLiveEvents(ev) {
     const out = [];
     const sessionId = ev.sessionId || ev.session_id || ev.data?.sessionId || ev.data?.session_id || '';
+    const callId = ev.data?.toolCallId || ev.data?.callId || ev.toolCallId || ev.id || null;
 
     if (ev.type === 'session.start') {
-      out.push({ kind: 'start', icon: '🚀', text: `会话已启动${sessionId ? ` (${sessionId})` : ''}` });
+      out.push({ kind: 'start', phase: 'instant', icon: '🚀', text: `会话已启动${sessionId ? ` (${sessionId})` : ''}` });
     } else if (ev.type === 'assistant.reasoning' || ev.type === 'thinking' || ev.type === 'reasoning') {
-      const text = summarizeInline(
-        ev.data?.content || ev.data?.text || ev.text || ev.content,
-        140
-      );
-      if (text) out.push({ kind: 'thinking', icon: '💭', text });
+      const fullText = extractFullText(ev.data?.content || ev.data?.text || ev.text || ev.content);
+      const text = summarizeInline(fullText, 140);
+      if (text) out.push({ kind: 'thinking', phase: 'end', icon: '💭', text, fullText });
     } else if (ev.type === 'tool.execution_start') {
       const name = ev.data?.toolName || ev.toolName || ev.name || 'tool';
-      const hint = summarizeToolInput(ev.data?.arguments || ev.arguments || ev.data?.input || ev.input);
-      out.push({ kind: 'tool', icon: '🔧', text: `工具 ${name}${hint ? `: ${hint}` : ''}` });
-    } else if (
-      ev.type === 'tool.execution_complete' &&
-      (ev.data?.success === false || ev.success === false || ev.isError || ev.data?.error)
-    ) {
+      const rawInput = ev.data?.arguments || ev.arguments || ev.data?.input || ev.input;
+      const hint = summarizeToolInput(rawInput);
+      out.push({
+        kind: 'tool',
+        phase: 'start',
+        callId,
+        toolName: name,
+        toolInput: formatDetail(rawInput),
+        icon: '🔧',
+        text: `工具 ${name}${hint ? `: ${hint}` : ''}`
+      });
+    } else if (ev.type === 'tool.execution_complete') {
       const name = ev.data?.toolName || ev.toolName || ev.name || 'tool';
-      const err = summarizeInline(
-        extractTextContent(ev.data?.error || ev.error || ev.data?.result || ev.data?.content),
-        110
+      const isError = Boolean(ev.data?.success === false || ev.success === false || ev.isError || ev.data?.error);
+      const output = formatDetail(
+        extractTextContent(ev.data?.error || ev.error || ev.data?.result || ev.data?.content) ||
+          ev.data?.result ||
+          ev.data?.error
       );
-      out.push({ kind: 'error', icon: '❌', text: `工具失败 ${name}${err ? `: ${err}` : ''}` });
+      const err = summarizeInline(output, 110);
+      out.push({
+        kind: isError ? 'error' : 'tool',
+        phase: 'end',
+        callId,
+        toolName: name,
+        toolOutput: output,
+        isError,
+        quietStderr: !isError,
+        icon: isError ? '❌' : '✅',
+        text: isError ? `工具失败 ${name}${err ? `: ${err}` : ''}` : `工具完成 ${name}`
+      });
     } else if (ev.type === 'assistant.message') {
-      const text = summarizeInline(
-        extractCopilotEventText(ev.data?.content || ev.content || ev.data),
-        140
-      );
-      if (text) out.push({ kind: 'message', icon: '💬', text });
+      const fullText = extractCopilotEventText(ev.data?.content || ev.content || ev.data);
+      const text = summarizeInline(fullText, 140);
+      if (text) out.push({ kind: 'message', phase: 'end', icon: '💬', text, fullText });
     } else if (ev.type === 'session.error' || ev.type === 'error') {
       const text = extractCopilotError(ev);
-      if (text) out.push({ kind: 'error', icon: '❌', text });
+      if (text) out.push({ kind: 'error', phase: 'instant', isError: true, icon: '❌', text, fullText: formatDetail(ev.data?.error || ev.error || ev.message || ev) });
     } else if (ev.type === 'result' || ev.type === 'session.task_complete') {
       const isError =
         ev.isError ||
@@ -130,16 +148,14 @@ export const copilotAdapter = {
         ev.data?.success === false ||
         ev.success === false ||
         Boolean(ev.data?.error);
-      const text = summarizeInline(
-        extractCopilotEventText(
-          ev.result || ev.response || ev.data?.result || ev.data?.content || ev.data
-        ),
-        140
+      const fullText = extractCopilotEventText(
+        ev.result || ev.response || ev.data?.result || ev.data?.content || ev.data
       );
+      const text = summarizeInline(fullText, 140);
       if (isError) {
-        out.push({ kind: 'error', icon: '❌', text: text || '执行失败' });
+        out.push({ kind: 'error', phase: 'end', isError: true, icon: '❌', text: text || '执行失败', fullText });
       } else if (text) {
-        out.push({ kind: 'message', icon: '💬', text });
+        out.push({ kind: 'message', phase: 'end', icon: '💬', text, fullText });
       }
     }
     return out;

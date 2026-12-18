@@ -1,4 +1,5 @@
 import {
+  extractFullText,
   extractTextContent,
   parseJsonLines,
   substituteTemplate,
@@ -59,9 +60,10 @@ export const customAdapter = {
   },
 
   extractLiveEvents(ev) {
-    const genericText = summarizeInline(ev.message || ev.result || ev.response || extractTextContent(ev), 140);
+    const fullText = extractFullText(ev.message || ev.result || ev.response || ev);
+    const genericText = summarizeInline(fullText, 140);
     if (genericText) {
-      return [{ kind: 'info', icon: '📝', text: genericText }];
+      return [{ kind: 'info', phase: 'instant', icon: '📝', text: genericText, fullText }];
     }
     return [];
   }

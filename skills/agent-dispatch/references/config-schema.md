@@ -18,7 +18,13 @@
     "parallelIsolation": "worktree",
     "maxConcurrency": 3,
     "timeoutSeconds": 900,
-    "hideBuiltins": []
+    "hideBuiltins": [],
+    "ui": {
+      "enabled": true,
+      "autoOpen": true,
+      "port": 47821,
+      "idleTimeoutSeconds": 1800
+    }
   },
   "profiles": {
     "codex-high": {
@@ -89,6 +95,11 @@
 - `maxConcurrency` (`number`, default `3`): Maximum number of worker CLIs executed concurrently during `run-batch` (overridable via `--concurrency` or manifest `concurrency`).
 - `timeoutSeconds` (`number`, default `900`): Hard timeout per worker invocation.
 - `hideBuiltins` (`string[]`, default `[]`): Built-in agent IDs (`"pi"`, `"omp"`, `"codex"`, `"claude"`, `"opencode"`, `"agy"`, `"copilot"`, `"qwen"`) to omit from the selector list.
+- `ui` (`object`, optional): Live local Web Monitor configuration:
+  - `enabled` (`boolean`, default `true`): Whether `dispatch.mjs run` / `run-batch` ensures the local monitor daemon is running.
+  - `autoOpen` (`boolean`, default `true`): Whether to auto-open the monitor URL in the browser (or Sheprd side tab inside Herdr) when no SSE client is already connected and host is not Antigravity.
+  - `port` (`number`, default `47821`): Preferred localhost port (automatically increments on collision).
+  - `idleTimeoutSeconds` (`number`, default `1800`): Auto-shutdown timeout for the background monitor daemon once no runs are active and no browser clients remain connected.
 
 ### `profiles`
 Map of `<profileId>` -> preset object. Each preset appears flat in the single-step executor selector whenever its base `adapter` command is installed on `PATH`. Set a profile value to `null` in a workspace config to remove a global profile.

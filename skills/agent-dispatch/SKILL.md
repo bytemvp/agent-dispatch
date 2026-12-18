@@ -74,7 +74,7 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
      --cwd "<workspace>" \
      --prompt-file "<brief-path>"
    ```
-   - Optional overrides (if requested or required): `--isolation worktree` or `--permission danger-full-access`.
+   - Optional overrides (if requested or required): `--run-id "<preassigned-id>"`, `--isolation worktree`, `--permission danger-full-access`, or `--no-open-ui` / `--no-ui`.
 
 ### Mode B: Parallel Batch (`dispatch.mjs run-batch`)
 1. Write one self-contained brief markdown file per subtask in a scratch/temp directory. Each brief **must explicitly state the subtask's owned files and forbid editing files owned by sibling subtasks** to prevent merge overlaps.
@@ -97,11 +97,15 @@ Resolve `<skill-dir>` from the directory containing this `SKILL.md` file (for ex
    ```bash
    node "<skill-dir>/scripts/dispatch.mjs" run-batch --manifest "<manifest-path>"
    ```
-   - `run-batch` streams live tagged progress lines (`[<taskId>/<agent> #<round> mm:ss] ...` and `[batch mm:ss] ✅/❌ ...`) to **`stderr`** while keeping **`stdout`** clean JSON.
+   - Optional flags: `--batch-id "<preassigned-batch-id>"`, `--no-open-ui` / `--no-ui`.
+   - `run-batch` streams live tagged progress lines (`[<taskId>/<agent> #<round> mm:ss] ...` and `[batch mm:ss] ✅/❌ ...`) to **`stderr`** while keeping **`stdout`** clean JSON, and persists rich structured events to `events.jsonl`.
 
-### Live Progress Relay (Progressive Enhancement for Long Runs)
-- If your host supports live status indicators or async command notifications (for example `update_focus`, `NotificationTimeoutSeconds: 25`, and `manage_task(Action: "status")`), set the initial status to `"Dispatching <agent or batch>"` and, whenever a periodic notification fires, inspect the latest `stderr` lines once, update status, and output a brief 1–2 line progress summary to the user (never busy-poll in a loop).
-- If your host runs shell commands synchronously without background notifications, simply let the command run to completion.
+### Live Progress Visibility (Inline MCP App + Universal Web Monitor)
+- **Antigravity MCP App (zero-second live inline & side-pane view)**: If the `agent-dispatch` MCP App tools (`watch_dispatch` / `open_dispatch_monitor`) are available in your host:
+  1. Generate a unique `<runId>` (e.g. `run-<timestamp>`) or `<batchId>` (e.g. `batch-<timestamp>`) upfront and pass `--run-id "<runId>" --no-open-ui` (or `--batch-id "<batchId>" --no-open-ui`) when launching `dispatch.mjs` asynchronously (`WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 30`).
+  2. In the **same turn**, immediately call `watch_dispatch({ runId })` (or `watch_dispatch({ batchId })`) so a live inline card embeds directly in the conversation window from second 0, streaming full thinking blocks, merged tool cards, file changes, and abort controls (users can also open the full side-pane / sidebar view via `open_dispatch_monitor`).
+- **Cross-Host Local Web Monitor**: Outside Antigravity (Claude Code, Codex CLI, Cursor, Trae, WorkBuddy, Herdr/Sheprd, terminals), `dispatch.mjs` automatically starts a singleton zero-dependency local HTTP+SSE monitor (`http://127.0.0.1:47821`) and opens it cleanly (using `sheprd browser open --beside --no-focus` inside Herdr, reusing any existing connected browser tab without popping duplicates). Users can also run `dispatch.mjs ui` or `dispatch.mjs abort --run-id <id>` manually.
+- **Host Status Relay**: If your host supports live status indicators or async command notifications (`update_focus`, `NotificationTimeoutSeconds`, `manage_task`), set initial status to `"Dispatching <agent or batch>"` and, on periodic wakeups, inspect the latest `stderr` lines once and post a brief 1–2 line summary (never busy-poll in a loop).
 
 ## Phase 4: Independent Code Review & Verification
 
