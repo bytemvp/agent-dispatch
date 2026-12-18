@@ -55,6 +55,14 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch
 # 安装时跳过 Antigravity MCP App 插件（仅装纯 Skill）
 npx -y --allow-git=all github:bytemvp/agent-dispatch --no-plugin
 
+# 为本机已探测到的其他桌面客户端安全注册通用 MCP App 监控服务
+# （支持 Claude Desktop、Cursor、VS Code、Claude Code、Codex Desktop、WorkBuddy、CodeBuddy，绝不覆盖原有 MCP 配置）
+npx -y --allow-git=all github:bytemvp/agent-dispatch --with-mcp
+npx -y --allow-git=all github:bytemvp/agent-dispatch --with-mcp --mcp-client claude-desktop,cursor,vscode,codex,workbuddy
+
+# 精准移除各桌面客户端中的 agent-dispatch MCP 条目
+npx -y --allow-git=all github:bytemvp/agent-dispatch --remove-mcp
+
 # 仅安装到指定 Agent（支持逗号分隔或 all）
 npx -y --allow-git=all github:bytemvp/agent-dispatch --agent claude,codex
 npx -y --allow-git=all github:bytemvp/agent-dispatch --agent all
@@ -103,6 +111,8 @@ node scripts/install.mjs --uninstall
 | `copilot` | `~/.copilot/skills/agent-dispatch` | `<ws>/.github/skills/agent-dispatch` | 标记块写入 `~/.copilot/copilot-instructions.md` / `<ws>/.github/copilot-instructions.md` |
 | `qwen` | `~/.qwen/skills/agent-dispatch` | `<ws>/.qwen/skills/agent-dispatch` | 标记块写入 `~/.qwen/QWEN.md` / `<ws>/QWEN.md` |
 | `cursor` | `~/.cursor/skills/agent-dispatch` | `<ws>/.cursor/skills/agent-dispatch` | 项目级独立文件 `<ws>/.cursor/rules/agent-dispatch.mdc` |
+| `workbuddy` | `~/.workbuddy-ai/skills/agent-dispatch` | `<ws>/.workbuddy/skills/agent-dispatch` | 标记块写入 `~/.workbuddy-ai/AGENTS.md` / `<ws>/AGENTS.md` |
+| `codebuddy` | `~/.codebuddy/skills/agent-dispatch` | `<ws>/.codebuddy/skills/agent-dispatch` | 标记块写入 `~/.codebuddy/AGENTS.md` / `<ws>/AGENTS.md` |
 
 ## 支持的内置 Worker Agent
 
@@ -143,18 +153,24 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
 
 派发任务给外部 Agent 后，执行过程不再是黑盒。`agent-dispatch` 核心是**纯 Skill + 零依赖本地监控服务**，并额外为 Antigravity 提供可选的配套 MCP App 插件，三层共享同一套极简纯标签 UI（无杂乱 Emoji、完整思考流、合并工具卡片、Markdown 回复渲染、主从视图 ↔ 多列并行泳道切换、代码 Diff 预览与一键中止）：
 
-| 使用宿主 | 监控窗口展示方式 | 是否需要插件 |
+| 使用宿主 | 监控窗口展示方式 | 注册 / 启用方式 |
 | :--- | :--- | :--- |
-| **Antigravity** | 对话内嵌无滚动条轻量实时流（`watch_dispatch`）+ 右侧边栏 / 左侧全局面板（`open_dispatch_monitor`），点击文件直达编辑器 | 自动安装配套插件（`~/.gemini/config/plugins/agent-dispatch`） |
-| **Herdr / Sheprd** | 自动拉起本地单实例服务（`127.0.0.1:47821`），并调用 `sheprd browser open --beside --no-focus` 在终端旁分栏打开 | 无需插件（纯 Skill） |
-| **Claude Code / Codex / Cursor / OpenCode / pi / omp / 桌面客户端 / 终端** | 自动拉起单实例本地 HTTP+SSE Web 监控台并单标签复用打开（已有页面在线时自动切换焦点、不重复弹窗，空闲自动退出） | 无需插件（纯 Skill） |
+| **Antigravity** | 对话内嵌无滚动条实时流（`watch_dispatch`）+ 右侧边栏 / 左侧全局面板（`open_dispatch_monitor`），点击文件直达编辑器 | 默认自动安装插件 `~/.gemini/config/plugins/agent-dispatch`（可用 `--no-plugin` 跳过） |
+| **Claude Desktop / Cursor / VS Code** | 复用同一份标准 **MCP Apps (SEP-1865)** 服务端，支持在对话内直接渲染内嵌实时流卡片 | 安装时加 `--with-mcp` 安全合并进 `claude_desktop_config.json` / `mcp.json` |
+| **Codex Desktop / Claude Code / WorkBuddy / CodeBuddy** | 注册标准 stdio MCP 服务端（支持内嵌的桌面端直接内嵌，纯终端自动平滑回退本地 Web 监控台） | 安装时加 `--with-mcp` 安全写入 `config.toml` / `.claude.json` / `mcp.json` |
+| **ChatGPT（Streamable HTTP 连接器）** | `monitor.mjs` 内置标准 Streamable HTTP 端点 `http://127.0.0.1:47821/mcp`，可配合开发模式/隧道接入 | 运行 `dispatch.mjs ui` 即自动暴露 `/mcp` |
+| **Herdr / Sheprd** | 自动拉起本地单实例服务（`127.0.0.1:47821`），并调用 `sheprd browser open --beside --no-focus` 在终端旁分栏打开 | 无需插件（纯 Skill 开箱即用） |
+| **任意终端 / 其他桌面客户端** | 自动拉起单实例本地 HTTP+SSE Web 监控台并单标签复用打开（空闲自动退出） | 无需插件（纯 Skill 开箱即用） |
 
 核心机制与常用命令：
 - **统一结构化事件流 (`events.jsonl`)**：`dispatch.mjs run` / `run-batch` 实时解析并自动合并高频思考增量，完整保留思考过程、工具起止与入参/输出、文件变更与耗时，同时保持 `stderr` 实时流与 `stdout` 纯净 JSON 100% 兼容。
-- **独立监控与进程控制命令**：
+- **独立监控、MCP 与进程控制命令**：
   ```bash
-  # 手动启动/打开本地 Web 监控台（不自动弹浏览器可加 --no-open）
+  # 手动启动/打开本地 Web 监控台（同时在 /mcp 提供 Streamable HTTP 端点；不弹窗可加 --no-open）
   node skills/agent-dispatch/scripts/dispatch.mjs ui
+
+  # 以标准 stdio 模式启动通用 MCP App 服务端（供任意桌面客户端接入）
+  node skills/agent-dispatch/scripts/dispatch.mjs mcp
 
   # 查看指定 run 的结构化事件流
   node skills/agent-dispatch/scripts/dispatch.mjs events --run-id <runId>

@@ -57,6 +57,14 @@ npx -y --allow-git=all github:bytemvp/agent-dispatch
 # Skip installing the Antigravity MCP App companion plugin (Skill-only)
 npx -y --allow-git=all github:bytemvp/agent-dispatch --no-plugin
 
+# Also register the universal MCP App monitor server in detected desktop clients
+# (Claude Desktop, Cursor, VS Code, Claude Code, Codex Desktop, WorkBuddy, CodeBuddy; safely merged without touching existing servers)
+npx -y --allow-git=all github:bytemvp/agent-dispatch --with-mcp
+npx -y --allow-git=all github:bytemvp/agent-dispatch --with-mcp --mcp-client claude-desktop,cursor,vscode,codex,workbuddy
+
+# Cleanly remove only the agent-dispatch MCP entry from desktop client configs
+npx -y --allow-git=all github:bytemvp/agent-dispatch --remove-mcp
+
 # Install only for specific host agent(s) (comma-separated or "all")
 npx -y --allow-git=all github:bytemvp/agent-dispatch --agent claude,codex
 npx -y --allow-git=all github:bytemvp/agent-dispatch --agent all
@@ -106,6 +114,8 @@ node scripts/install.mjs --uninstall
 | `copilot` | `~/.copilot/skills/agent-dispatch` | `<ws>/.github/skills/agent-dispatch` | Managed block in `~/.copilot/copilot-instructions.md` / `<ws>/.github/copilot-instructions.md` |
 | `qwen` | `~/.qwen/skills/agent-dispatch` | `<ws>/.qwen/skills/agent-dispatch` | Managed block in `~/.qwen/QWEN.md` / `<ws>/QWEN.md` |
 | `cursor` | `~/.cursor/skills/agent-dispatch` | `<ws>/.cursor/skills/agent-dispatch` | Project standalone `<ws>/.cursor/rules/agent-dispatch.mdc` |
+| `workbuddy` | `~/.workbuddy-ai/skills/agent-dispatch` | `<ws>/.workbuddy/skills/agent-dispatch` | Managed block in `~/.workbuddy-ai/AGENTS.md` / `<ws>/AGENTS.md` |
+| `codebuddy` | `~/.codebuddy/skills/agent-dispatch` | `<ws>/.codebuddy/skills/agent-dispatch` | Managed block in `~/.codebuddy/AGENTS.md` / `<ws>/AGENTS.md` |
 
 ## Built-in Worker Adapters
 
@@ -146,18 +156,24 @@ node skills/agent-dispatch/scripts/dispatch.mjs batch-clean --batch-id <batchId>
 
 Dispatched workers never run as a black box. At its core, `agent-dispatch` is a **zero-dependency Skill with a built-in local Web Monitor**, paired with an optional **Antigravity MCP App companion plugin**. All hosts share the exact same clean, tag-based UI (no cluttered emojis, full thinking blocks, merged tool start/end cards, rendered Markdown replies, Master-Detail ↔ Multi-Column Parallel Swimlanes toggle, live Diff viewer, and 1-click Abort):
 
-| Host Environment | Monitor Surface | Plugin Required? |
+| Host Environment | Monitor Surface | Registration / Setup |
 | :--- | :--- | :--- |
-| **Antigravity** | Frameless inline conversation stream (`watch_dispatch`) + Side Pane & Global Sidebar (`open_dispatch_monitor`) with direct file opening | Companion plugin auto-installed (`~/.gemini/config/plugins/agent-dispatch`) |
-| **Herdr / Sheprd** | Auto-starts singleton local server (`127.0.0.1:47821`) and opens in a split tab via `sheprd browser open --beside --no-focus` | No (pure Skill) |
-| **Claude Code / Codex / Cursor / OpenCode / pi / omp / Desktop Clients / Terminals** | Auto-starts singleton local HTTP+SSE Web Monitor and reuses a single browser tab (auto-switches focus without duplicate popups, auto-exits when idle) | No (pure Skill) |
+| **Antigravity** | Frameless inline conversation stream (`watch_dispatch`) + Side Pane & Global Sidebar (`open_dispatch_monitor`) with direct file opening | Auto-installed to `~/.gemini/config/plugins/agent-dispatch` (opt out via `--no-plugin`) |
+| **Claude Desktop / Cursor / VS Code** | Native inline **MCP Apps (SEP-1865)** card powered by the exact same zero-dep MCP server | Pass `--with-mcp` to safely merge into `claude_desktop_config.json` / `mcp.json` |
+| **Codex Desktop / Claude Code / WorkBuddy / CodeBuddy** | Standard stdio MCP server (renders inline where supported; falls back cleanly to local Web Monitor in TUI) | Pass `--with-mcp` to safely merge into `config.toml` / `.claude.json` / `mcp.json` |
+| **ChatGPT (Streamable HTTP Connector)** | `monitor.mjs` exposes standard Streamable HTTP MCP endpoint at `http://127.0.0.1:47821/mcp` | Available automatically whenever `dispatch.mjs ui` is running |
+| **Herdr / Sheprd** | Auto-starts singleton local server (`127.0.0.1:47821`) and opens in a split tab via `sheprd browser open --beside --no-focus` | No plugin needed (pure Skill) |
+| **Any Terminal / Other Desktop Clients** | Auto-starts singleton local HTTP+SSE Web Monitor and reuses a single browser tab (auto-exits when idle) | No plugin needed (pure Skill) |
 
 Key capabilities & CLI commands:
 - **Unified structured event stream (`events.jsonl`)**: `dispatch.mjs run` / `run-batch` captures full untruncated thinking/reasoning (with automatic delta coalescing), paired tool inputs/outputs, file edits, and timings while keeping `stderr` live lines and `stdout` JSON 100% backwards-compatible.
-- **Monitor & control CLI commands**:
+- **Monitor, MCP & control CLI commands**:
   ```bash
-  # Manually start/open the local Web Monitor (add --no-open to start headless)
+  # Manually start/open the local Web Monitor (also serves Streamable HTTP MCP at /mcp; add --no-open for headless)
   node skills/agent-dispatch/scripts/dispatch.mjs ui
+
+  # Start the universal stdio MCP App server directly (for any desktop MCP client)
+  node skills/agent-dispatch/scripts/dispatch.mjs mcp
 
   # Inspect structured events for a run
   node skills/agent-dispatch/scripts/dispatch.mjs events --run-id <runId>

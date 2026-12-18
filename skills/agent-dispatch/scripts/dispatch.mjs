@@ -31,6 +31,7 @@ import {
   DEFAULT_UI_PORT,
   ensureMonitorDaemon
 } from './monitor.mjs';
+import { startStdioServer } from './mcp-server.mjs';
 
 export {
   BUILTIN_ADAPTERS,
@@ -1891,6 +1892,7 @@ async function main() {
         '  dispatch.mjs run --agent <id> --cwd <dir> (--prompt-file <path> | --prompt <text>) [--run-id <id>] [--task-id <id>] [--resume-run <runId>] [--isolation workspace|worktree] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>] [--quiet] [--ui|--no-ui|--no-open-ui]',
         '  dispatch.mjs run-batch --manifest <path> [--batch-id <id>] [--cwd <dir>] [--concurrency <n>] [--isolation worktree|workspace] [--permission workspace-write|danger-full-access] [--timeout <sec>] [--config <path>] [--quiet] [--ui|--no-ui|--no-open-ui]',
         '  dispatch.mjs ui [--port <n>] [--open|--no-open] [--run-id <id>] [--batch-id <id>] [--idle-timeout <sec>]',
+        '  dispatch.mjs mcp',
         '  dispatch.mjs abort (--run-id <runId> | --batch-id <batchId>) [--reason <text>]',
         '  dispatch.mjs events --run-id <runId> [--after-seq <n>]',
         '  dispatch.mjs diff --run-id <runId>',
@@ -1904,6 +1906,11 @@ async function main() {
   }
 
   const flags = parseCliFlags(rest);
+
+  if (subcommand === 'mcp') {
+    startStdioServer();
+    return;
+  }
 
   if (subcommand === 'ui') {
     const res = await ensureMonitorDaemon({

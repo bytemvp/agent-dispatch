@@ -21,6 +21,7 @@ import {
   safeReadJson,
   safeWriteJson
 } from './event-store.mjs';
+import { handleJsonRpcMessage } from './mcp-server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -226,6 +227,58 @@ export async function startMonitorServer({
       } catch (err) {
         sendJson(res, 500, { ok: false, error: `Failed to load monitor UI: ${err.message}` });
       }
+      return;
+    }
+
+    if (pathname === '/mcp') {
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id',
+        'Cache-Control': 'no-store'
+      };
+      if (method === 'OPTIONS') {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+      }
+      if (method === 'GET') {
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          ok: true,
+          protocol: 'mcp-streamable-http',
+          server: 'agent-dispatch-monitor',
+          endpoint: '/mcp'
+        }));
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readRequestBody(req, 512 * 1024);
+        if (Array.isArray(body)) {
+          const responses = body
+            .map((msg) => handleJsonRpcMessage(msg, { baseDir }))
+            .filter(Boolean);
+          if (responses.length === 0) {
+            res.writeHead(202, corsHeaders);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(responses));
+          return;
+        }
+        const resp = handleJsonRpcMessage(body, { baseDir });
+        if (!resp) {
+          res.writeHead(202, corsHeaders);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(resp));
+        return;
+      }
+      res.writeHead(405, corsHeaders);
+      res.end();
       return;
     }
 

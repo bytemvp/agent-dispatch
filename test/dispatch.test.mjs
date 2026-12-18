@@ -685,7 +685,7 @@ test('multi-agent detection, --agent filtering, and safe fenced-block / standalo
   const explicit = parseArgs(['--agent', 'codex,opencode'], { homeDir, cwd: wsDir });
   assert.deepEqual(explicit.selectedAgents, ['codex', 'opencode']);
   const allTargets = parseArgs(['--agent', 'all'], { homeDir, cwd: wsDir });
-  assert.equal(allTargets.selectedAgents.length, 10);
+  assert.equal(allTargets.selectedAgents.length, 12);
   assert.throws(() => parseArgs(['--agent', 'unknown-agent'], { homeDir, cwd: wsDir }), /Unknown agent target/);
   assert.throws(() => parseArgs(['--target', tmp, '--agent', 'claude'], { homeDir, cwd: wsDir }), /Cannot specify both/);
 
@@ -824,7 +824,8 @@ test('install CLI supports --workspace, --agent, --with-rule, post-install detec
   assert.equal(listRes.status, 0, `list-agents failed: ${listRes.stderr}`);
   const listPayload = JSON.parse(listRes.stdout);
   assert.equal(listPayload.ok, true);
-  assert.equal(listPayload.agents.length, 10);
+  assert.equal(listPayload.agents.length, 12);
+  assert.ok(Array.isArray(listPayload.mcpClients) && listPayload.mcpClients.length >= 7);
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });

@@ -29,11 +29,15 @@ import {
   MCP_APP_MIME,
   MONITOR_UI_URI,
   handleJsonRpcMessage
-} from '../plugins/antigravity/server/mcp-server.mjs';
+} from '../skills/agent-dispatch/scripts/mcp-server.mjs';
 import {
+  detectHostAgents,
+  detectMcpClients,
   installAntigravityPlugin,
+  installMcpClientConfig,
   parseArgs,
-  uninstallAntigravityPlugin
+  uninstallAntigravityPlugin,
+  uninstallMcpClientConfig
 } from '../scripts/install.mjs';
 
 function makeTempDir(prefix) {
@@ -505,6 +509,7 @@ test('installAntigravityPlugin installs standalone MCP App bundle and respects -
   assert.ok(fs.existsSync(path.join(pluginDir, 'plugin.json')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'mcp_config.json')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'mcp-server.mjs')));
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'mcp-server.mjs')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'event-store.mjs')));
   assert.ok(fs.existsSync(path.join(pluginDir, 'server', 'shared', 'app.html')));
 
@@ -589,4 +594,104 @@ console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', 
     else process.env.AGENT_DISPATCH_RUN_DIR = prevRunDir;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('monitor server exposes Streamable HTTP /mcp endpoint for ChatGPT and HTTP MCP clients', async () => {
+  const tmp = makeTempDir('aw-http-mcp-');
+  const runBaseDir = path.join(tmp, 'runs');
+  fs.mkdirSync(runBaseDir, { recursive: true });
+  const server = await startMonitorServer({ baseDir: runBaseDir, port: 0, writeMonitorFile: false });
+  try {
+    const optRes = await fetch(`${server.url}/mcp`, { method: 'OPTIONS' });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
+
+    const getRes = await fetchJson(`${server.url}/mcp`);
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.data.protocol, 'mcp-streamable-http');
+
+    const initRes = await fetchJson(`${server.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } })
+    });
+    assert.equal(initRes.status, 200);
+    assert.equal(initRes.data.result.serverInfo.name, 'agent-dispatch-monitor');
+
+    const batchRes = await fetchJson(`${server.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+        { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: INLINE_UI_URI } }
+      ])
+    });
+    assert.equal(batchRes.status, 200);
+    assert.equal(batchRes.data.length, 2);
+    assert.ok(batchRes.data[0].result.tools.some((t) => t.name === 'watch_dispatch'));
+    assert.match(batchRes.data[1].result.contents[0].text, /__AGENT_DISPATCH_MCP__=true/);
+  } finally {
+    await server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('multi-desktop MCP registration (--with-mcp / --remove-mcp) safely merges JSON & Codex TOML configs and detects WorkBuddy/CodeBuddy', () => {
+  const tmp = makeTempDir('aw-multi-mcp-');
+  const homeDir = path.join(tmp, 'home');
+  const appData = path.join(tmp, 'appdata');
+  const env = { APPDATA: appData };
+  fs.mkdirSync(path.join(appData, 'Claude'), { recursive: true });
+  fs.mkdirSync(path.join(appData, 'Code', 'User'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.cursor'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.codex'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.workbuddy-ai'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.codebuddy'), { recursive: true });
+
+  const hostIds = detectHostAgents(homeDir);
+  assert.ok(hostIds.includes('workbuddy'));
+  assert.ok(hostIds.includes('codebuddy'));
+
+  const detectedClients = detectMcpClients({ homeDir, platform: 'win32', env });
+  for (const id of ['claude-desktop', 'cursor', 'vscode', 'codex', 'workbuddy', 'codebuddy']) {
+    assert.ok(detectedClients.includes(id), `expected ${id} to be detected`);
+  }
+
+  const parsed = parseArgs(['--with-mcp'], { homeDir, cwd: tmp, platform: 'win32', env });
+  assert.equal(parsed.withMcp, true);
+  assert.ok(parsed.mcpTargets.length >= 6);
+
+  const serverPath = path.join(homeDir, '.agents', 'skills', 'agent-dispatch', 'scripts', 'mcp-server.mjs');
+
+  const claudeCfg = path.join(appData, 'Claude', 'claude_desktop_config.json');
+  fs.writeFileSync(claudeCfg, JSON.stringify({ mcpServers: { existing: { command: 'foo' } } }, null, 2), 'utf8');
+  const c1 = installMcpClientConfig({ id: 'claude-desktop', configPath: claudeCfg, kind: 'json', containerKey: 'mcpServers', mcpServerPath: serverPath });
+  assert.equal(c1.action, 'installed');
+  const claudeJson = JSON.parse(fs.readFileSync(claudeCfg, 'utf8'));
+  assert.deepEqual(claudeJson.mcpServers.existing, { command: 'foo' });
+  assert.deepEqual(claudeJson.mcpServers['agent-dispatch'], { command: 'node', args: [serverPath] });
+  assert.equal(installMcpClientConfig({ id: 'claude-desktop', configPath: claudeCfg, kind: 'json', containerKey: 'mcpServers', mcpServerPath: serverPath }).action, 'already-configured');
+  assert.equal(uninstallMcpClientConfig({ id: 'claude-desktop', configPath: claudeCfg, kind: 'json', containerKey: 'mcpServers' }).action, 'uninstalled');
+  const afterClaudeRemove = JSON.parse(fs.readFileSync(claudeCfg, 'utf8'));
+  assert.deepEqual(afterClaudeRemove.mcpServers.existing, { command: 'foo' });
+  assert.equal(afterClaudeRemove.mcpServers['agent-dispatch'], undefined);
+
+  const vscodeCfg = path.join(appData, 'Code', 'User', 'mcp.json');
+  const v1 = installMcpClientConfig({ id: 'vscode', configPath: vscodeCfg, kind: 'json', containerKey: 'servers', includeType: true, mcpServerPath: serverPath });
+  assert.equal(v1.action, 'installed');
+  const vscodeJson = JSON.parse(fs.readFileSync(vscodeCfg, 'utf8'));
+  assert.equal(vscodeJson.servers['agent-dispatch'].type, 'stdio');
+
+  const codexToml = path.join(homeDir, '.codex', 'config.toml');
+  fs.writeFileSync(codexToml, 'model = "gpt-5.4"\n', 'utf8');
+  const x1 = installMcpClientConfig({ id: 'codex', configPath: codexToml, kind: 'toml', mcpServerPath: serverPath });
+  assert.equal(x1.action, 'installed');
+  const tomlBody = fs.readFileSync(codexToml, 'utf8');
+  assert.match(tomlBody, /^model = "gpt-5\.4"/);
+  assert.match(tomlBody, /\[mcp_servers\.agent-dispatch\]/);
+  assert.equal(installMcpClientConfig({ id: 'codex', configPath: codexToml, kind: 'toml', mcpServerPath: serverPath }).action, 'already-configured');
+  assert.equal(uninstallMcpClientConfig({ id: 'codex', configPath: codexToml, kind: 'toml' }).action, 'uninstalled');
+  assert.equal(fs.readFileSync(codexToml, 'utf8'), 'model = "gpt-5.4"\n');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

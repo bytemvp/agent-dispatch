@@ -220,8 +220,152 @@ export const AGENT_TARGETS = [
       path: path.join(wsDir, '.cursor', 'rules', `${SKILL_NAME}.mdc`),
       content: CURSOR_RULE_CONTENT
     })
+  },
+  {
+    id: 'workbuddy',
+    label: 'WorkBuddy (~/.workbuddy-ai)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.workbuddy-ai')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.workbuddy-ai', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.workbuddy', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.workbuddy-ai', 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    })
+  },
+  {
+    id: 'codebuddy',
+    label: 'CodeBuddy (~/.codebuddy)',
+    alwaysInclude: false,
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.codebuddy')),
+    globalSkillDir: (homeDir) => path.join(homeDir, '.codebuddy', 'skills', SKILL_NAME),
+    projectSkillDir: (wsDir) => path.join(wsDir, '.codebuddy', 'skills', SKILL_NAME),
+    globalRule: (homeDir) => ({
+      kind: 'block',
+      path: path.join(homeDir, '.codebuddy', 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    }),
+    projectRule: (wsDir) => ({
+      kind: 'block',
+      path: path.join(wsDir, 'AGENTS.md'),
+      content: MANAGED_RULE_BLOCK
+    })
   }
 ];
+
+function getAppDataDir(homeDir, platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    return env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+  }
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support');
+  }
+  return env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+}
+
+export const MCP_TOML_START_MARKER = '# agent-dispatch:mcp:start';
+export const MCP_TOML_END_MARKER = '# agent-dispatch:mcp:end';
+
+export const MCP_CLIENT_TARGETS = [
+  {
+    id: 'claude-desktop',
+    label: 'Claude Desktop (MCP Apps)',
+    kind: 'json',
+    containerKey: 'mcpServers',
+    includeType: false,
+    configPath: (homeDir, platform, env) =>
+      path.join(getAppDataDir(homeDir, platform, env), 'Claude', 'claude_desktop_config.json'),
+    detect: (homeDir, platform, env) =>
+      fs.existsSync(path.join(getAppDataDir(homeDir, platform, env), 'Claude'))
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor (~/.cursor/mcp.json)',
+    kind: 'json',
+    containerKey: 'mcpServers',
+    includeType: false,
+    configPath: (homeDir) => path.join(homeDir, '.cursor', 'mcp.json'),
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.cursor'))
+  },
+  {
+    id: 'vscode',
+    label: 'VS Code (User/mcp.json)',
+    kind: 'json',
+    containerKey: 'servers',
+    includeType: true,
+    configPath: (homeDir, platform, env) =>
+      path.join(getAppDataDir(homeDir, platform, env), 'Code', 'User', 'mcp.json'),
+    detect: (homeDir, platform, env) =>
+      fs.existsSync(path.join(getAppDataDir(homeDir, platform, env), 'Code', 'User'))
+  },
+  {
+    id: 'claude-code',
+    label: 'Claude Code (~/.claude.json)',
+    kind: 'json',
+    containerKey: 'mcpServers',
+    includeType: false,
+    configPath: (homeDir) => path.join(homeDir, '.claude.json'),
+    detect: (homeDir) =>
+      fs.existsSync(path.join(homeDir, '.claude')) || fs.existsSync(path.join(homeDir, '.claude.json'))
+  },
+  {
+    id: 'codex',
+    label: 'Codex Desktop / CLI (~/.codex/config.toml)',
+    kind: 'toml',
+    configPath: (homeDir) => path.join(homeDir, '.codex', 'config.toml'),
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.codex'))
+  },
+  {
+    id: 'workbuddy',
+    label: 'WorkBuddy (~/.workbuddy-ai/mcp.json)',
+    kind: 'json',
+    containerKey: 'mcpServers',
+    includeType: false,
+    configPath: (homeDir) => path.join(homeDir, '.workbuddy-ai', 'mcp.json'),
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.workbuddy-ai'))
+  },
+  {
+    id: 'codebuddy',
+    label: 'CodeBuddy (~/.codebuddy/mcp.json)',
+    kind: 'json',
+    containerKey: 'mcpServers',
+    includeType: false,
+    configPath: (homeDir) => path.join(homeDir, '.codebuddy', 'mcp.json'),
+    detect: (homeDir) => fs.existsSync(path.join(homeDir, '.codebuddy'))
+  }
+];
+
+const MCP_CLIENT_MAP = new Map(MCP_CLIENT_TARGETS.map((c) => [c.id, c]));
+export const VALID_MCP_CLIENT_IDS = MCP_CLIENT_TARGETS.map((c) => c.id);
+
+export function detectMcpClients({ homeDir = os.homedir(), platform = process.platform, env = process.env } = {}) {
+  return MCP_CLIENT_TARGETS.filter((c) => c.detect(homeDir, platform, env)).map((c) => c.id);
+}
+
+function parseMcpClientList(rawList) {
+  const tokens = [];
+  for (const item of rawList) {
+    for (const part of String(item).split(',')) {
+      const id = part.trim().toLowerCase();
+      if (id) tokens.push(id);
+    }
+  }
+  if (tokens.includes('all')) return [...VALID_MCP_CLIENT_IDS];
+  const unique = [];
+  for (const id of tokens) {
+    if (!MCP_CLIENT_MAP.has(id)) {
+      throw new Error(`Unknown MCP client target "${id}". Valid values: all, ${VALID_MCP_CLIENT_IDS.join(', ')}`);
+    }
+    if (!unique.includes(id)) unique.push(id);
+  }
+  return unique;
+}
 
 const AGENT_TARGET_MAP = new Map(AGENT_TARGETS.map((t) => [t.id, t]));
 export const VALID_AGENT_IDS = AGENT_TARGETS.map((t) => t.id);
@@ -428,17 +572,20 @@ export function resolveInstallPlan(opts, { homeDir = os.homedir() } = {}) {
   };
 }
 
-export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } = {}) {
+export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd(), platform = process.platform, env = process.env } = {}) {
   const opts = {
     target: null,
     workspace: null,
     agents: [],
+    mcpClients: [],
     uninstall: false,
     copy: undefined,
     link: false,
     force: false,
     withRule: false,
     removeRule: false,
+    withMcp: false,
+    removeMcp: false,
     plugin: true,
     detect: true,
     listAgents: false,
@@ -460,6 +607,16 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
       opts.withRule = true;
     } else if (arg === '--remove-rule') {
       opts.removeRule = true;
+    } else if (arg === '--with-mcp') {
+      opts.withMcp = true;
+    } else if (arg === '--remove-mcp') {
+      opts.removeMcp = true;
+    } else if (arg === '--mcp-client' || arg === '--mcp-clients') {
+      if (!argv[i + 1] || argv[i + 1].startsWith('-')) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      opts.mcpClients.push(argv[i + 1]);
+      i += 1;
     } else if (arg === '--no-plugin') {
       opts.plugin = false;
     } else if (arg === '--no-detect') {
@@ -510,6 +667,26 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
     ? [{ id: 'antigravity', targetDir: getAntigravityPluginDir(homeDir) }]
     : [];
 
+  if (opts.mcpClients.length > 0 && !opts.removeMcp && !opts.uninstall) {
+    opts.withMcp = true;
+  }
+  const selectedMcpClients = (opts.withMcp || opts.removeMcp)
+    ? (opts.mcpClients.length > 0
+        ? parseMcpClientList(opts.mcpClients)
+        : detectMcpClients({ homeDir, platform, env }))
+    : [];
+  const mcpTargets = selectedMcpClients.map((id) => {
+    const def = MCP_CLIENT_MAP.get(id);
+    return {
+      id: def.id,
+      label: def.label,
+      kind: def.kind,
+      containerKey: def.containerKey || null,
+      includeType: Boolean(def.includeType),
+      configPath: def.configPath(homeDir, platform, env)
+    };
+  });
+
   return {
     ...opts,
     scope: plan.scope,
@@ -517,6 +694,8 @@ export function parseArgs(argv, { homeDir = os.homedir(), cwd = process.cwd() } 
     skillTargets: plan.skillTargets,
     ruleTargets: plan.ruleTargets,
     pluginTargets,
+    selectedMcpClients,
+    mcpTargets,
     target: plan.skillTargets[0]?.targetDir || null,
     detectCwd: opts.workspace || path.resolve(cwd)
   };
@@ -672,11 +851,15 @@ export function installAntigravityPlugin({
 
   fs.cpSync(sourcePluginDir, targetDir, { recursive: true, force: true });
 
-  // Copy shared event store and UI HTML so the installed plugin is completely standalone
+  // Copy shared MCP server, event store, and UI HTML so the installed plugin is completely standalone
   const sharedDir = path.join(targetDir, 'server', 'shared');
   fs.mkdirSync(sharedDir, { recursive: true });
+  const mcpServerSrc = path.join(sourceSkillDir, 'scripts', 'mcp-server.mjs');
   const eventStoreSrc = path.join(sourceSkillDir, 'scripts', 'event-store.mjs');
   const uiHtmlSrc = path.join(sourceSkillDir, 'scripts', 'ui', 'app.html');
+  if (fs.existsSync(mcpServerSrc)) {
+    fs.copyFileSync(mcpServerSrc, path.join(sharedDir, 'mcp-server.mjs'));
+  }
   if (fs.existsSync(eventStoreSrc)) {
     fs.copyFileSync(eventStoreSrc, path.join(sharedDir, 'event-store.mjs'));
   }
@@ -699,6 +882,138 @@ export function uninstallAntigravityPlugin({ targetDir = getAntigravityPluginDir
   }
   removeExisting(targetDir);
   return { action: 'uninstalled', targetDir };
+}
+
+const MCP_TOML_BLOCK_RE = /# agent-dispatch:mcp:start[\s\S]*?# agent-dispatch:mcp:end/m;
+
+function formatCodexTomlMcpBlock(mcpServerPath) {
+  const escaped = String(mcpServerPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return [
+    MCP_TOML_START_MARKER,
+    `[mcp_servers.${SKILL_NAME}]`,
+    'command = "node"',
+    `args = ["${escaped}"]`,
+    MCP_TOML_END_MARKER
+  ].join('\n');
+}
+
+export function installMcpClientConfig({
+  id,
+  configPath,
+  kind = 'json',
+  containerKey = 'mcpServers',
+  includeType = false,
+  mcpServerPath
+}) {
+  if (!configPath) throw new Error('Missing MCP configPath');
+  if (!mcpServerPath) throw new Error('Missing mcpServerPath');
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+
+  if (kind === 'toml') {
+    const block = formatCodexTomlMcpBlock(mcpServerPath);
+    if (!fs.existsSync(configPath)) {
+      fs.writeFileSync(configPath, `${block}\n`, 'utf8');
+      return { id, kind, action: 'installed', configPath };
+    }
+    const current = fs.readFileSync(configPath, 'utf8');
+    const eol = current.includes('\r\n') ? '\r\n' : '\n';
+    const normalizedBlock = block.replace(/\r?\n/g, eol);
+    const match = MCP_TOML_BLOCK_RE.exec(current);
+    if (match) {
+      if (match[0] === normalizedBlock) {
+        return { id, kind, action: 'already-configured', configPath };
+      }
+      const updated = current.slice(0, match.index) + normalizedBlock + current.slice(match.index + match[0].length);
+      fs.writeFileSync(configPath, updated, 'utf8');
+      return { id, kind, action: 'updated', configPath };
+    }
+    const trimmed = current.trim();
+    if (!trimmed) {
+      fs.writeFileSync(configPath, `${normalizedBlock}${eol}`, 'utf8');
+      return { id, kind, action: 'installed', configPath };
+    }
+    const sep = current.endsWith(`${eol}${eol}`) ? '' : current.endsWith(eol) ? eol : `${eol}${eol}`;
+    fs.writeFileSync(configPath, `${current}${sep}${normalizedBlock}${eol}`, 'utf8');
+    return { id, kind, action: 'installed', configPath };
+  }
+
+  // JSON MCP config safe merge
+  let root = {};
+  if (fs.existsSync(configPath)) {
+    const raw = fs.readFileSync(configPath, 'utf8').trim();
+    if (raw) {
+      try {
+        root = JSON.parse(raw);
+      } catch (err) {
+        throw new Error(`Invalid JSON in ${configPath}: ${err.message}`);
+      }
+    }
+  }
+  if (!root || typeof root !== 'object' || Array.isArray(root)) {
+    throw new Error(`Expected JSON object in ${configPath}`);
+  }
+  if (!root[containerKey] || typeof root[containerKey] !== 'object' || Array.isArray(root[containerKey])) {
+    root[containerKey] = {};
+  }
+
+  const desired = {
+    ...(includeType ? { type: 'stdio' } : {}),
+    command: 'node',
+    args: [mcpServerPath]
+  };
+  const existing = root[containerKey][SKILL_NAME];
+  if (existing && JSON.stringify(existing) === JSON.stringify(desired)) {
+    return { id, kind, action: 'already-configured', configPath };
+  }
+
+  const action = existing ? 'updated' : 'installed';
+  root[containerKey][SKILL_NAME] = desired;
+  fs.writeFileSync(configPath, `${JSON.stringify(root, null, 2)}\n`, 'utf8');
+  return { id, kind, action, configPath };
+}
+
+export function uninstallMcpClientConfig({
+  id,
+  configPath,
+  kind = 'json',
+  containerKey = 'mcpServers'
+}) {
+  if (!configPath || !fs.existsSync(configPath)) {
+    return { id, kind, action: 'not-installed', configPath };
+  }
+
+  if (kind === 'toml') {
+    const current = fs.readFileSync(configPath, 'utf8');
+    const match = MCP_TOML_BLOCK_RE.exec(current);
+    if (!match) {
+      return { id, kind, action: 'not-installed', configPath };
+    }
+    const eol = current.includes('\r\n') ? '\r\n' : '\n';
+    const before = current.slice(0, match.index).replace(/[ \t]*(\r?\n)+$/, '');
+    const after = current.slice(match.index + match[0].length).replace(/^(\r?\n)+/, '');
+    if (!before && !after) {
+      fs.rmSync(configPath, { force: true });
+      return { id, kind, action: 'uninstalled', configPath, fileRemoved: true };
+    }
+    const next = before && after ? `${before}${eol}${eol}${after}` : (before ? `${before}${eol}` : after);
+    fs.writeFileSync(configPath, next, 'utf8');
+    return { id, kind, action: 'uninstalled', configPath, fileRemoved: false };
+  }
+
+  const raw = fs.readFileSync(configPath, 'utf8').trim();
+  if (!raw) return { id, kind, action: 'not-installed', configPath };
+  let root;
+  try {
+    root = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Invalid JSON in ${configPath}: ${err.message}`);
+  }
+  if (!root || !root[containerKey] || !(SKILL_NAME in root[containerKey])) {
+    return { id, kind, action: 'not-installed', configPath };
+  }
+  delete root[containerKey][SKILL_NAME];
+  fs.writeFileSync(configPath, `${JSON.stringify(root, null, 2)}\n`, 'utf8');
+  return { id, kind, action: 'uninstalled', configPath, fileRemoved: false };
 }
 
 const MANAGED_BLOCK_RE = /<!-- agent-dispatch:start -->[\s\S]*?<!-- agent-dispatch:end -->/m;
@@ -838,6 +1153,9 @@ Options:
   --target <dir>     Install into a custom directory (cannot combine with --project or --agent)
   --with-rule        Also configure always-on trigger rule (standalone rule file or managed block in AGENTS.md / CLAUDE.md)
   --remove-rule      Remove the configured always-on trigger rule without touching user content
+  --with-mcp         Register universal MCP App monitor server in detected desktop clients (Claude Desktop, Cursor, VS Code, Claude Code, Codex, WorkBuddy, CodeBuddy)
+  --remove-mcp       Cleanly remove the agent-dispatch MCP server entry from desktop client configs
+  --mcp-client <id>  Target specific MCP client(s), comma-separated or all: ${VALID_MCP_CLIENT_IDS.join(', ')}
   --copy             Copy skill files into target directory (default; best cross-platform compatibility)
   --link             Use symlink/junction mode instead of copying
   --force            Overwrite existing non-skill target directory
@@ -863,7 +1181,14 @@ async function main() {
       globalSkillDir: t.globalSkillDir(homeDir),
       globalRule: t.globalRule(homeDir).path || null
     }));
-    console.log(JSON.stringify({ ok: true, agents: list }, null, 2));
+    const mcpClients = MCP_CLIENT_TARGETS.map((c) => ({
+      id: c.id,
+      label: c.label,
+      kind: c.kind,
+      detected: c.detect(homeDir, process.platform, process.env),
+      configPath: c.configPath(homeDir, process.platform, process.env)
+    }));
+    console.log(JSON.stringify({ ok: true, agents: list, mcpClients }, null, 2));
     return;
   }
 
@@ -885,6 +1210,12 @@ async function main() {
         ...uninstallRule({ rulePath: r.rulePath, kind: r.kind, reason: r.reason })
       }));
     }
+    let mcp = null;
+    if (opts.withMcp || opts.removeMcp) {
+      mcp = opts.mcpTargets.map((m) =>
+        uninstallMcpClientConfig({ id: m.id, configPath: m.configPath, kind: m.kind, containerKey: m.containerKey })
+      );
+    }
     console.log(
       JSON.stringify(
         {
@@ -893,6 +1224,7 @@ async function main() {
           selectedAgents: opts.selectedAgents,
           targets,
           ...(plugins ? { plugins } : {}),
+          ...(mcp ? { mcp } : {}),
           ...(rules ? { rules } : {})
         },
         null,
@@ -924,6 +1256,25 @@ async function main() {
       }))
     : null;
 
+  let mcp = null;
+  if (opts.withMcp) {
+    const mcpServerPath = path.join(targets[0]?.targetDir || getDefaultTargetDir(), 'scripts', 'mcp-server.mjs');
+    mcp = opts.mcpTargets.map((m) =>
+      installMcpClientConfig({
+        id: m.id,
+        configPath: m.configPath,
+        kind: m.kind,
+        containerKey: m.containerKey,
+        includeType: m.includeType,
+        mcpServerPath
+      })
+    );
+  } else if (opts.removeMcp) {
+    mcp = opts.mcpTargets.map((m) =>
+      uninstallMcpClientConfig({ id: m.id, configPath: m.configPath, kind: m.kind, containerKey: m.containerKey })
+    );
+  }
+
   let rules = null;
   if (opts.withRule) {
     rules = opts.ruleTargets.map((r) => ({
@@ -954,6 +1305,7 @@ async function main() {
         selectedAgents: opts.selectedAgents,
         targets,
         ...(plugins ? { plugins } : {}),
+        ...(mcp ? { mcp } : {}),
         ...(rules ? { rules } : {}),
         ...(detected ? { detected } : {})
       },
