@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { renderMonitorHtml } from '../../skills/agent-dispatch/scripts/ui/render.mjs';
 import {
   SOURCE_SKILL_DIR,
   isEphemeralSourceDir,
@@ -204,8 +205,19 @@ export function installSkill({
 
   const action = existed ? 'updated' : 'installed';
 
+  const writeLegacyUiCompat = (dir) => {
+    const uiDir = path.join(dir, 'scripts', 'ui');
+    if (!fs.existsSync(path.join(uiDir, 'shell.html'))) return;
+    try {
+      fs.writeFileSync(path.join(uiDir, 'app.html'), renderMonitorHtml(), 'utf8');
+    } catch {
+      // non-fatal compatibility artifact
+    }
+  };
+
   if (useCopy) {
     fs.cpSync(sourceDir, targetDir, { recursive: true });
+    writeLegacyUiCompat(targetDir);
     return {
       action,
       mode: ephemeral && copy === undefined ? 'copy-auto' : 'copy',
@@ -227,6 +239,7 @@ export function installSkill({
     };
   } catch (err) {
     fs.cpSync(sourceDir, targetDir, { recursive: true });
+    writeLegacyUiCompat(targetDir);
     return {
       action,
       mode: 'copy-fallback',
