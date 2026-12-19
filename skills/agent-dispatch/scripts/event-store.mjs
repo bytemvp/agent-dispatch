@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -458,37 +459,199 @@ export function getRunDetail(runId, { baseDir = getRunsBaseDir() } = {}) {
   };
 }
 
+function runGitReadOnly(args, cwd) {
+  return spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000,
+    maxBuffer: 20 * 1024 * 1024
+  });
+}
+
+function hashLiveEntry(cwd, relPath, status) {
+  if (status === '??') {
+    const full = path.join(cwd, relPath);
+    if (!fs.existsSync(full)) return 'missing';
+    try {
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) return 'dir';
+      return crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+    } catch {
+      return 'unreadable';
+    }
+  }
+  const diffRes = runGitReadOnly(['diff', 'HEAD', '--', relPath], cwd);
+  return crypto.createHash('sha256').update(diffRes.stdout || '').digest('hex');
+}
+
+function computeLiveGitDiff(cwd, baseline) {
+  if (!cwd || !fs.existsSync(cwd)) return null;
+  if (baseline && baseline.isGitRepo === false) return null;
+
+  const inside = runGitReadOnly(['rev-parse', '--is-inside-work-tree'], cwd);
+  if (inside.status !== 0 || (inside.stdout || '').trim() !== 'true') return null;
+
+  const statusRes = runGitReadOnly(['status', '--porcelain=v1', '-uall', '-z'], cwd);
+  if (statusRes.status !== 0) return null;
+
+  const currentMap = new Map();
+  if (statusRes.stdout) {
+    const tokens = statusRes.stdout.split('\0').filter((t) => t.length > 0);
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      const status = token.slice(0, 2);
+      const filePath = token.slice(3);
+      currentMap.set(filePath, status);
+      if (status.startsWith('R') || status.startsWith('C')) {
+        i += 1;
+      }
+    }
+  }
+
+  const baselineEntries = baseline?.entries || {};
+  const changedFiles = [];
+  const newUntrackedFiles = [];
+
+  for (const [relPath, status] of currentMap.entries()) {
+    const prev = baselineEntries[relPath];
+    const currentHash = hashLiveEntry(cwd, relPath, status);
+    if (!prev) {
+      if (status === '??') newUntrackedFiles.push(relPath);
+      else changedFiles.push(relPath);
+    } else if (prev.status !== status || prev.hash !== currentHash) {
+      changedFiles.push(relPath);
+    }
+  }
+
+  for (const prevPath of Object.keys(baselineEntries)) {
+    if (!currentMap.has(prevPath)) {
+      changedFiles.push(prevPath);
+    }
+  }
+
+  const trackedChanged = changedFiles.filter((f) => currentMap.get(f) !== '??');
+  const diffRes = trackedChanged.length > 0
+    ? runGitReadOnly(['diff', 'HEAD', '--', ...trackedChanged], cwd)
+    : { stdout: '' };
+  let patchBody = diffRes.stdout || '';
+
+  const untrackedToInclude = [
+    ...newUntrackedFiles,
+    ...changedFiles.filter((f) => currentMap.get(f) === '??')
+  ].slice(0, 40);
+  for (const untracked of untrackedToInclude) {
+    const full = path.join(cwd, untracked);
+    try {
+      if (!fs.existsSync(full)) continue;
+      const stat = fs.statSync(full);
+      if (!stat.isFile()) continue;
+      if (stat.size > 512 * 1024) {
+        patchBody += `\n--- /dev/null\n+++ b/${untracked}\n+[file too large to preview (${stat.size} bytes)]\n`;
+        continue;
+      }
+      const buf = fs.readFileSync(full);
+      if (buf.includes(0)) {
+        patchBody += `\n--- /dev/null\n+++ b/${untracked}\n+[binary file omitted]\n`;
+        continue;
+      }
+      const content = buf.toString('utf8');
+      patchBody += `\n--- /dev/null\n+++ b/${untracked}\n${content
+        .split(/\r?\n/)
+        .map((line) => `+${line}`)
+        .join('\n')}\n`;
+    } catch {
+      // ignore unreadable untracked file
+    }
+  }
+
+  return {
+    diff: patchBody,
+    changedFiles: Array.from(new Set(changedFiles)).sort(),
+    newUntrackedFiles: Array.from(new Set(newUntrackedFiles)).sort()
+  };
+}
+
+function readStoredPatch(runDir, round) {
+  const candidates = [
+    path.join(runDir, 'latest-diff.patch'),
+    path.join(runDir, `round-${round}-diff.patch`)
+  ];
+  for (let r = round - 1; r >= 1; r -= 1) {
+    candidates.push(path.join(runDir, `round-${r}-diff.patch`));
+  }
+
+  let fallbackPath = null;
+  for (const p of candidates) {
+    if (!fs.existsSync(p)) continue;
+    if (!fallbackPath) fallbackPath = p;
+    try {
+      const text = fs.readFileSync(p, 'utf8');
+      if (text.trim()) {
+        return { diffPath: p, diffText: text };
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return { diffPath: fallbackPath, diffText: '' };
+}
+
 export function getRunDiff(runId, { baseDir = getRunsBaseDir(), maxChars = 120_000 } = {}) {
   const runDir = getRunDir(runId, baseDir);
   const state = safeReadJson(path.join(runDir, 'state.json'));
   if (!state) return null;
   const round = state.round || 1;
-  const candidates = [
-    path.join(runDir, `round-${round}-diff.patch`),
-    path.join(runDir, 'latest-diff.patch')
-  ];
+  const summary = summarizeRunState(state, runDir);
+  const isRunning = summary?.status === 'running';
+
   let diffText = '';
   let diffPath = null;
-  for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      diffPath = p;
-      diffText = fs.readFileSync(p, 'utf8');
-      break;
+  let live = false;
+  let changedFiles = summary?.changedFiles || [];
+  let newUntrackedFiles = summary?.newUntrackedFiles || [];
+
+  if (isRunning) {
+    const liveDiff = computeLiveGitDiff(state.execCwd, state.initialBaseline);
+    if (liveDiff && (liveDiff.diff.trim() || liveDiff.changedFiles.length > 0 || liveDiff.newUntrackedFiles.length > 0)) {
+      diffText = liveDiff.diff;
+      live = true;
+      changedFiles = liveDiff.changedFiles;
+      newUntrackedFiles = liveDiff.newUntrackedFiles;
+    } else {
+      const stored = readStoredPatch(runDir, round);
+      diffPath = stored.diffPath;
+      diffText = stored.diffText;
+    }
+  } else {
+    const stored = readStoredPatch(runDir, round);
+    diffPath = stored.diffPath;
+    diffText = stored.diffText;
+    if (!diffText.trim()) {
+      const liveDiff = computeLiveGitDiff(state.execCwd, state.initialBaseline);
+      if (liveDiff && liveDiff.diff.trim()) {
+        diffText = liveDiff.diff;
+        diffPath = null;
+        live = true;
+        if (changedFiles.length === 0) changedFiles = liveDiff.changedFiles;
+        if (newUntrackedFiles.length === 0) newUntrackedFiles = liveDiff.newUntrackedFiles;
+      }
     }
   }
+
   const truncated = diffText.length > maxChars;
   if (truncated) {
     diffText = `${diffText.slice(0, maxChars)}\n... [diff truncated, ${diffText.length} total chars]`;
   }
-  const summary = summarizeRunState(state, runDir);
   return {
     runId,
     round,
     diffPath,
     diff: diffText,
+    live,
     truncated,
-    changedFiles: summary?.changedFiles || [],
-    newUntrackedFiles: summary?.newUntrackedFiles || [],
+    changedFiles,
+    newUntrackedFiles,
     execCwd: state.execCwd
   };
 }

@@ -5,6 +5,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import {
+  getBatchDetail,
   getRunDetail,
   getRunDiff,
   getRunDir,
@@ -73,7 +74,9 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Maximum runs/batches to return.' }
+        limit: { type: 'number', description: 'Maximum runs/batches to return.' },
+        runId: { type: 'string', description: 'Optional pinned runId to ensure is included in runs.' },
+        batchId: { type: 'string', description: 'Optional pinned batchId to ensure is included in batches.' }
       }
     },
     _meta: {
@@ -174,6 +177,22 @@ function trimEventsForInlinePayload(events, maxBytes = 180_000) {
   return result;
 }
 
+function ensureFocusedEntitiesInOverview(overview, { runId = null, batchId = null, baseDir }) {
+  if (runId && !overview.runs.some((r) => r.runId === runId)) {
+    const detail = getRunDetail(runId, { baseDir });
+    if (detail) {
+      overview.runs = [detail, ...overview.runs];
+    }
+  }
+  if (batchId && !overview.batches.some((b) => b.batchId === batchId)) {
+    const bDetail = getBatchDetail(batchId, { baseDir });
+    if (bDetail) {
+      overview.batches = [bDetail, ...overview.batches];
+    }
+  }
+  return overview;
+}
+
 export function handleToolCall(name, args = {}, { baseDir = getRunsBaseDir() } = {}) {
   if (name === 'watch_dispatch' || name === 'open_dispatch_monitor') {
     const surface = name === 'watch_dispatch' ? 'inline' : 'full';
@@ -181,7 +200,10 @@ export function handleToolCall(name, args = {}, { baseDir = getRunsBaseDir() } =
       runId: args.runId || null,
       batchId: args.batchId || null
     };
-    const overview = listRunsAndBatches({ baseDir, limit: surface === 'inline' ? 12 : 50 });
+    const overview = ensureFocusedEntitiesInOverview(
+      listRunsAndBatches({ baseDir, limit: surface === 'inline' ? 12 : 50 }),
+      { runId: focus.runId, batchId: focus.batchId, baseDir }
+    );
 
     let targetRunId = focus.runId;
     if (!targetRunId && focus.batchId) {
@@ -231,7 +253,10 @@ export function handleToolCall(name, args = {}, { baseDir = getRunsBaseDir() } =
 
   if (name === 'dispatch_get_overview') {
     const limit = typeof args.limit === 'number' ? args.limit : 50;
-    const overview = listRunsAndBatches({ baseDir, limit });
+    const overview = ensureFocusedEntitiesInOverview(
+      listRunsAndBatches({ baseDir, limit }),
+      { runId: args.runId || null, batchId: args.batchId || null, baseDir }
+    );
     return {
       content: [{ type: 'text', text: JSON.stringify(overview) }],
       structuredContent: { ok: true, ...overview }

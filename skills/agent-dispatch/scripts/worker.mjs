@@ -138,6 +138,7 @@ export async function runWorker({
   const progressLogPath = path.join(runDir, `round-${round}-progress.log`);
   const eventsLogPath = getEventsFilePath(runDir);
   const diffPatchPath = path.join(runDir, `round-${round}-diff.patch`);
+  const latestDiffPath = path.join(runDir, 'latest-diff.patch');
 
   fs.writeFileSync(promptFile, promptText, 'utf8');
   fs.writeFileSync(progressLogPath, '', 'utf8');
@@ -198,6 +199,9 @@ export async function runWorker({
     mainBaselineAtStart,
     seededDirtyFiles,
     worktreeCleaned: isResume ? Boolean(state.worktreeCleaned) : false,
+    ...(isResume && Array.isArray(state.latestChangedFiles) ? { latestChangedFiles: state.latestChangedFiles } : {}),
+    ...(isResume && Array.isArray(state.latestNewUntrackedFiles) ? { latestNewUntrackedFiles: state.latestNewUntrackedFiles } : {}),
+    ...(isResume && state.diffStat ? { diffStat: state.diffStat } : {}),
     history: isResume && Array.isArray(state.history) ? [...state.history] : []
   };
   safeWriteJson(statePath, liveState);
@@ -419,6 +423,16 @@ export async function runWorker({
   }
 
   const gitChanges = collectGitChanges(execCwd, baseline, diffPatchPath);
+  let cumulativeGitChanges = gitChanges;
+  if (isResume) {
+    cumulativeGitChanges = collectGitChanges(execCwd, initialBaseline, latestDiffPath);
+  } else if (gitChanges.isGitRepo && fs.existsSync(diffPatchPath)) {
+    try {
+      fs.copyFileSync(diffPatchPath, latestDiffPath);
+    } catch {
+      // ignore latest-diff copy failure
+    }
+  }
   const runOk = proc.exitCode === 0 && !proc.timedOut && !proc.aborted;
   const finalStatus = proc.aborted ? 'aborted' : (runOk ? 'completed' : 'failed');
 
@@ -447,9 +461,9 @@ export async function runWorker({
     finishedAt: finishedAtIso,
     updatedAt: finishedAtIso,
     eventCount: eventSeq,
-    latestChangedFiles: gitChanges.changedFiles,
-    latestNewUntrackedFiles: gitChanges.newUntrackedFiles,
-    diffStat: gitChanges.diffStat,
+    latestChangedFiles: cumulativeGitChanges.changedFiles,
+    latestNewUntrackedFiles: cumulativeGitChanges.newUntrackedFiles,
+    diffStat: cumulativeGitChanges.diffStat,
     history: [
       ...(isResume && Array.isArray(state.history) ? state.history : []),
       {

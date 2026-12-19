@@ -264,7 +264,7 @@ export async function runDispatchCli(argv = process.argv.slice(2)) {
     if (!flags['run-id']) throw new Error('Missing --run-id');
     const { runDir, state } = readState(flags['run-id']);
     const patchPath = path.join(runDir, 'latest-diff.patch');
-    const diffSummary = collectGitChanges(state.execCwd, { isGitRepo: true, entries: {} }, patchPath);
+    const diffSummary = collectGitChanges(state.execCwd, state.initialBaseline || { isGitRepo: true, entries: {} }, patchPath);
     console.log(JSON.stringify({ runId: state.runId, execCwd: state.execCwd, ...diffSummary }, null, 2));
     return;
   }

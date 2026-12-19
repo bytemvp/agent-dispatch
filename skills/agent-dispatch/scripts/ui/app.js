@@ -16,6 +16,8 @@
   let lastOverviewSig = '';
   let lastContentSig = '';
 
+  const PIN_WAIT_TIMEOUT_MS = 180_000;
+
   const state = {
     surface: initialSurface,
     hydrated: false,
@@ -25,11 +27,16 @@
     selectedType: initialBatchParam ? 'batch' : 'run',
     selectedBatchId: initialBatchParam || null,
     selectedRunId: initialRunParam || null,
+    pinnedType: initialBatchParam ? 'batch' : (initialRunParam ? 'run' : null),
+    pinnedBatchId: initialBatchParam || null,
+    pinnedRunId: initialRunParam || null,
+    pinnedAt: (initialBatchParam || initialRunParam) ? Date.now() : 0,
     layout: 'master',
     tab: 'timeline',
     showAllSteps: false,
     eventsByRun: new Map(),
     diffByRun: new Map(),
+    diffFetchedAt: new Map(),
     manualExpanded: new Map(),
     capabilities: { openFile: false }
   };
@@ -162,17 +169,28 @@
     return state.selectedRunId ? [state.selectedRunId] : [];
   }
 
+  function isWaitingForPinnedTarget() {
+    if (state.pinnedBatchId) {
+      return !getBatchById(state.pinnedBatchId) && (Date.now() - state.pinnedAt < PIN_WAIT_TIMEOUT_MS);
+    }
+    if (state.pinnedRunId) {
+      return !getRunById(state.pinnedRunId) && (Date.now() - state.pinnedAt < PIN_WAIT_TIMEOUT_MS);
+    }
+    return false;
+  }
+
   function needsLivePolling() {
     if (!state.hydrated) return true;
+    if (isWaitingForPinnedTarget()) return true;
     if (state.selectedType === 'batch' && state.selectedBatchId) {
       const b = getBatchById(state.selectedBatchId);
-      if (!b || !isTerminalStatus(b.status)) return true;
-      return false;
+      if (!b) return false;
+      return !isTerminalStatus(b.status);
     }
     if (state.selectedRunId) {
       const r = getRunById(state.selectedRunId);
-      if (!r || !isTerminalStatus(r.status)) return true;
-      return false;
+      if (!r) return false;
+      return !isTerminalStatus(r.status);
     }
     return state.runs.some((r) => !isTerminalStatus(r.status)) || state.batches.some((b) => !isTerminalStatus(b.status));
   }
@@ -295,10 +313,14 @@
         return;
       }
       try {
-        const ov = await callTool('dispatch_get_overview', { limit: state.surface === 'inline' ? 12 : 50 });
+        const overviewArgs = { limit: state.surface === 'inline' ? 12 : 50 };
+        if (state.pinnedRunId) overviewArgs.runId = state.pinnedRunId;
+        if (state.pinnedBatchId) overviewArgs.batchId = state.pinnedBatchId;
+        const ov = await callTool('dispatch_get_overview', overviewArgs);
         if (ov && (ov.runs || ov.batches)) activeHandlers.onOverview(ov);
         const activeRunIds = getVisibleRunIds();
         for (const rid of activeRunIds) {
+          if (!getRunById(rid)) continue;
           let hasMore = true;
           let pages = 0;
           while (hasMore && pages < 6) {
@@ -312,7 +334,10 @@
           }
         }
         reportSize();
-        if (!needsLivePolling()) stopPolling();
+        if (!needsLivePolling()) {
+          stopPolling();
+          renderAll();
+        }
       } catch {}
     }
 
@@ -398,7 +423,11 @@
           }
         }, 80);
       },
-      getOverview: () => callTool('dispatch_get_overview', { limit: 50 }),
+      getOverview: () => callTool('dispatch_get_overview', {
+        limit: 50,
+        ...(state.pinnedRunId ? { runId: state.pinnedRunId } : {}),
+        ...(state.pinnedBatchId ? { batchId: state.pinnedBatchId } : {})
+      }),
       getRunEvents: (runId, afterSeq) => callTool('dispatch_get_events', { runId, afterSeq: afterSeq || 0, limit: 500 }),
       getRunDiff: (runId) => callTool('dispatch_get_diff', { runId }),
       abortRun: (runId) => callTool('dispatch_abort', { runId }),
@@ -707,6 +736,9 @@
   }
 
   function renderDiffHtml(diffData) {
+    if (diffData === undefined) {
+      return '<div class="empty"><span class="spinner"></span><span>正在加载代码 Diff...</span></div>';
+    }
     if (!diffData || !diffData.diff || !diffData.diff.trim()) {
       return '<div class="empty">暂无代码 Diff（可能尚未产生文件修改或非 Git 仓库）</div>';
     }
@@ -869,6 +901,28 @@
 
     const run = state.selectedRunId ? getRunById(state.selectedRunId) : null;
     if (!run) {
+      const pendingId = state.pinnedBatchId || state.pinnedRunId;
+      if (pendingId) {
+        if (isWaitingForPinnedTarget()) {
+          el.innerHTML = `
+            ${batchStripHtml}
+            <div class="detail-header">
+              <div class="detail-title-wrap">
+                <div class="detail-title">
+                  <span class="dot running"></span>
+                  <span>${esc(pendingId)}</span>
+                  <span class="badge running">启动中</span>
+                </div>
+                <div class="detail-sub">等待后台委派任务写入状态...</div>
+              </div>
+            </div>
+            <div class="empty"><span class="spinner"></span><span>等待任务 ${esc(pendingId)} 启动...</span></div>
+          `;
+        } else {
+          el.innerHTML = `${batchStripHtml}<div class="empty"><span>未找到委派记录 ${esc(pendingId)}（可能尚未启动或已被清理）</span></div>`;
+        }
+        return;
+      }
       el.innerHTML = `${batchStripHtml}<div class="empty"><span>选择一个委派任务以查看执行轨迹</span></div>`;
       return;
     }
@@ -880,9 +934,17 @@
     if (toolCount) statsParts.push(`${toolCount} 次工具`);
     const statsText = statsParts.join(' · ');
 
+    const cachedDiff = state.diffByRun.get(run.runId);
+    const effectiveChanged = (run.changedFiles && run.changedFiles.length > 0)
+      ? run.changedFiles
+      : (cachedDiff?.changedFiles || []);
+    const effectiveUntracked = (run.newUntrackedFiles && run.newUntrackedFiles.length > 0)
+      ? run.newUntrackedFiles
+      : (cachedDiff?.newUntrackedFiles || []);
+
     const allFiles = [
-      ...(run.changedFiles || []).map((f) => ({ path: f, isNew: false })),
-      ...(run.newUntrackedFiles || []).map((f) => ({ path: f, isNew: true }))
+      ...effectiveChanged.map((f) => ({ path: f, isNew: false })),
+      ...effectiveUntracked.map((f) => ({ path: f, isNew: true }))
     ];
 
     const filesBarHtml = allFiles.length > 0 ? `
@@ -951,6 +1013,9 @@
       selectedType: state.selectedType,
       selectedBatchId: state.selectedBatchId,
       selectedRunId: state.selectedRunId,
+      pinnedBatchId: state.pinnedBatchId,
+      pinnedRunId: state.pinnedRunId,
+      waitingPinned: isWaitingForPinnedTarget(),
       layout: state.layout,
       tab: state.tab,
       showAllSteps: state.showAllSteps,
@@ -960,7 +1025,9 @@
       batchStatus: batch?.status,
       batchTasks: (batch?.tasks || []).map((t) => [t.taskId, t.runId, t.status]),
       events: visibleIds.map((id) => [id, state.eventsByRun.get(id)?.lastSeq || 0, state.eventsByRun.get(id)?.events?.length || 0]),
-      diffLen: state.selectedRunId ? (state.diffByRun.get(state.selectedRunId)?.diff?.length || 0) : 0,
+      diffSig: state.selectedRunId && state.diffByRun.has(state.selectedRunId)
+        ? `${state.diffByRun.get(state.selectedRunId)?.diff?.length || 0}:${state.diffByRun.get(state.selectedRunId)?.live ? 1 : 0}:${state.diffByRun.get(state.selectedRunId)?.changedFiles?.length || 0}`
+        : 'unloaded',
       expanded: Array.from(state.manualExpanded.entries())
     });
   }
@@ -996,9 +1063,17 @@
     } catch {}
   }
 
-  async function loadRunDiff(runId) {
-    if (!runId) return;
+  async function loadRunDiff(runId, { force = false } = {}) {
+    if (!runId || !getRunById(runId)) return;
+    const run = getRunById(runId);
+    const cached = state.diffByRun.get(runId);
+    const lastFetched = state.diffFetchedAt.get(runId) || 0;
+    const needsFinalRefresh = Boolean(cached && cached.live && run && isTerminalStatus(run.status));
+    if (!force && !needsFinalRefresh && cached && (Date.now() - lastFetched < 2500)) {
+      return;
+    }
     try {
+      state.diffFetchedAt.set(runId, Date.now());
       const res = await transport.getRunDiff(runId);
       if (res) {
         state.diffByRun.set(runId, res);
@@ -1025,6 +1100,26 @@
   }
 
   function pickDefaultSelection() {
+    if (state.pinnedBatchId) {
+      state.selectedType = 'batch';
+      state.selectedBatchId = state.pinnedBatchId;
+      const b = getBatchById(state.pinnedBatchId);
+      if (b) {
+        if (!state.selectedRunId || !b.tasks.some((t) => t.runId === state.selectedRunId)) {
+          const runningTask = b.tasks.find((t) => t.status === 'running' && t.runId);
+          const anyTask = b.tasks.find((t) => t.runId);
+          state.selectedRunId = runningTask?.runId || anyTask?.runId || null;
+        }
+      }
+      return;
+    }
+    if (state.pinnedRunId) {
+      state.selectedType = 'run';
+      state.selectedBatchId = null;
+      state.selectedRunId = state.pinnedRunId;
+      return;
+    }
+
     if (state.selectedType === 'batch' && state.selectedBatchId) {
       const b = getBatchById(state.selectedBatchId);
       if (b) {
@@ -1065,9 +1160,10 @@
 
   async function syncVisibleRuns() {
     for (const rid of getVisibleRunIds()) {
+      if (!getRunById(rid)) continue;
       await ensureRunEventsLoaded(rid);
     }
-    if (state.tab === 'diff' && state.selectedRunId) {
+    if (state.tab === 'diff' && state.selectedRunId && getRunById(state.selectedRunId)) {
       await loadRunDiff(state.selectedRunId);
     }
   }
@@ -1092,9 +1188,14 @@
     }
 
     if (target.hasAttribute('data-select-run')) {
+      const rid = target.getAttribute('data-select-run');
+      state.pinnedType = 'run';
+      state.pinnedBatchId = null;
+      state.pinnedRunId = rid;
+      state.pinnedAt = Date.now();
       state.selectedType = 'run';
       state.selectedBatchId = null;
-      state.selectedRunId = target.getAttribute('data-select-run');
+      state.selectedRunId = rid;
       state.tab = 'timeline';
       state.showAllSteps = false;
       renderAll(true);
@@ -1105,6 +1206,10 @@
 
     if (target.hasAttribute('data-select-batch')) {
       const bid = target.getAttribute('data-select-batch');
+      state.pinnedType = 'batch';
+      state.pinnedBatchId = bid;
+      state.pinnedRunId = null;
+      state.pinnedAt = Date.now();
       state.selectedType = 'batch';
       state.selectedBatchId = bid;
       const b = getBatchById(bid);
@@ -1120,6 +1225,10 @@
     if (target.hasAttribute('data-select-batch-task')) {
       const bid = target.getAttribute('data-select-batch-task');
       const rid = target.getAttribute('data-run-id');
+      state.pinnedType = 'batch';
+      state.pinnedBatchId = bid;
+      state.pinnedRunId = rid || null;
+      state.pinnedAt = Date.now();
       state.selectedType = 'batch';
       state.selectedBatchId = bid;
       if (rid) state.selectedRunId = rid;
@@ -1145,7 +1254,7 @@
       state.tab = target.getAttribute('data-tab');
       renderAll(true);
       if (state.tab === 'diff' && state.selectedRunId) {
-        await loadRunDiff(state.selectedRunId);
+        await loadRunDiff(state.selectedRunId, { force: true });
       }
       return;
     }
@@ -1181,7 +1290,7 @@
       }
       state.tab = 'diff';
       renderAll(true);
-      if (rid) await loadRunDiff(rid);
+      if (rid) await loadRunDiff(rid, { force: true });
     }
   });
 
@@ -1244,12 +1353,20 @@
     onFocus(focus, { skipRender = false } = {}) {
       if (!focus) return;
       if (focus.batchId) {
+        state.pinnedType = 'batch';
+        state.pinnedBatchId = focus.batchId;
+        state.pinnedRunId = focus.runId || null;
+        state.pinnedAt = Date.now();
         state.selectedType = 'batch';
         state.selectedBatchId = focus.batchId;
         const b = getBatchById(focus.batchId);
         state.selectedRunId = focus.runId || b?.tasks?.find((t) => t.runId)?.runId || null;
         state.tab = 'timeline';
       } else if (focus.runId) {
+        state.pinnedType = 'run';
+        state.pinnedBatchId = null;
+        state.pinnedRunId = focus.runId;
+        state.pinnedAt = Date.now();
         state.selectedType = 'run';
         state.selectedBatchId = null;
         state.selectedRunId = focus.runId;

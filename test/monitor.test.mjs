@@ -834,3 +834,183 @@ test('unified CLI supports install, uninstall, doctor, export, --mcp shorthand, 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('getRunDiff supports live git diff while running, cumulative multi-round diff, and round fallback', async () => {
+  const tmp = makeTempDir('aw-live-diff-');
+  const binDir = path.join(tmp, 'bin');
+  const repoDir = path.join(tmp, 'repo');
+  const runBaseDir = path.join(tmp, 'runs');
+  const homeDir = path.join(tmp, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  initGitRepo(repoDir);
+  // Pre-existing dirty file must not pollute run diff
+  fs.writeFileSync(path.join(repoDir, 'pre-dirty.txt'), 'before\n', 'utf8');
+
+  // 1. Live diff while status === 'running' (before round-1-diff.patch exists)
+  const liveRunId = 'live-running-diff-1';
+  const liveRunDir = path.join(runBaseDir, liveRunId);
+  fs.mkdirSync(liveRunDir, { recursive: true });
+  fs.writeFileSync(path.join(liveRunDir, 'state.json'), JSON.stringify({
+    runId: liveRunId,
+    agentId: 'pi',
+    adapter: 'pi',
+    cwd: repoDir,
+    execCwd: repoDir,
+    isolation: 'workspace',
+    round: 1,
+    status: 'running',
+    runnerPid: process.pid,
+    startedAt: new Date().toISOString(),
+    initialBaseline: {
+      isGitRepo: true,
+      entries: {
+        'pre-dirty.txt': {
+          status: '??',
+          hash: spawnSync(process.execPath, ['-e', `
+            const crypto = require('crypto'), fs = require('fs');
+            process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(${JSON.stringify(path.join(repoDir, 'pre-dirty.txt'))})).digest('hex'));
+          `], { encoding: 'utf8' }).stdout
+        }
+      }
+    },
+    history: []
+  }, null, 2), 'utf8');
+
+  fs.writeFileSync(path.join(repoDir, 'app.txt'), 'hello live edit\n', 'utf8');
+  fs.writeFileSync(path.join(repoDir, 'added.txt'), 'brand new file\n', 'utf8');
+
+  try {
+    const liveDiff = getRunDiff(liveRunId, { baseDir: runBaseDir });
+    assert.equal(liveDiff.live, true);
+    assert.match(liveDiff.diff, /\+hello live edit/);
+    assert.match(liveDiff.diff, /\+brand new file/);
+    assert.ok(!liveDiff.diff.includes('pre-dirty.txt'), 'pre-existing dirty file should be excluded');
+    assert.deepEqual(liveDiff.changedFiles, ['app.txt']);
+    assert.deepEqual(liveDiff.newUntrackedFiles, ['added.txt']);
+
+    // 2. Fallback to round-1-diff.patch when round=2 has no round-2-diff.patch / latest-diff.patch and repo is non-git/cleaned
+    const fallbackRunId = 'fallback-round1-diff';
+    const fallbackRunDir = path.join(runBaseDir, fallbackRunId);
+    fs.mkdirSync(fallbackRunDir, { recursive: true });
+    fs.writeFileSync(path.join(fallbackRunDir, 'round-1-diff.patch'), 'diff --git a/a.rs b/a.rs\n+round1 change\n', 'utf8');
+    fs.writeFileSync(path.join(fallbackRunDir, 'state.json'), JSON.stringify({
+      runId: fallbackRunId,
+      agentId: 'pi',
+      adapter: 'pi',
+      cwd: path.join(tmp, 'missing-dir'),
+      execCwd: path.join(tmp, 'missing-dir'),
+      round: 2,
+      status: 'completed',
+      initialBaseline: { isGitRepo: true, entries: {} },
+      history: [{ round: 1, exitCode: 0, changedFiles: ['a.rs'], newUntrackedFiles: [] }]
+    }, null, 2), 'utf8');
+    const fbDiff = getRunDiff(fallbackRunId, { baseDir: runBaseDir });
+    assert.equal(fbDiff.live, false);
+    assert.match(fbDiff.diff, /\+round1 change/);
+
+    // 3. Multi-round runWorker preserves cumulative latest-diff.patch even when round 2 edits nothing
+    fs.writeFileSync(path.join(repoDir, 'app.txt'), 'hello\n', 'utf8');
+    fs.rmSync(path.join(repoDir, 'added.txt'), { force: true });
+    createFakeCli(
+      binDir,
+      'codex',
+      `
+import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+const isResume = args[1] === 'resume';
+const outIdx = args.indexOf('-o');
+const outFile = outIdx !== -1 ? args[outIdx + 1] : null;
+fs.readFileSync(0, 'utf8');
+if (!isResume) {
+  fs.writeFileSync(path.join(process.cwd(), 'app.txt'), 'round1-edit\\n', 'utf8');
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-cum-1' }));
+  if (outFile) fs.writeFileSync(outFile, 'r1 done', 'utf8');
+} else {
+  // Round 2 only verifies, makes 0 additional file edits
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-cum-1' }));
+  if (outFile) fs.writeFileSync(outFile, 'r2 verified', 'utf8');
+}
+`
+    );
+
+    const prevRunDir = process.env.AGENT_DISPATCH_RUN_DIR;
+    process.env.AGENT_DISPATCH_RUN_DIR = runBaseDir;
+    try {
+      const r1 = await runWorker({
+        runId: 'cumulative-run-1',
+        agentId: 'codex',
+        cwd: repoDir,
+        promptText: 'Round 1 edit',
+        homeDir,
+        envPath: binDir
+      });
+      assert.equal(r1.ok, true);
+      assert.deepEqual(r1.changedFiles, ['app.txt']);
+
+      const r2 = await runWorker({
+        agentId: 'codex',
+        cwd: repoDir,
+        promptText: 'Round 2 verify only',
+        resumeRunId: 'cumulative-run-1',
+        homeDir,
+        envPath: binDir
+      });
+      assert.equal(r2.ok, true);
+      assert.deepEqual(r2.changedFiles, []);
+
+      const cumDiff = getRunDiff('cumulative-run-1', { baseDir: runBaseDir });
+      assert.match(cumDiff.diff, /\+round1-edit/);
+      assert.deepEqual(cumDiff.changedFiles, ['app.txt']);
+      assert.ok(fs.existsSync(path.join(runBaseDir, 'cumulative-run-1', 'latest-diff.patch')));
+    } finally {
+      if (prevRunDir === undefined) delete process.env.AGENT_DISPATCH_RUN_DIR;
+      else process.env.AGENT_DISPATCH_RUN_DIR = prevRunDir;
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('watch_dispatch and UI app pin pre-assigned runId without falling back to older runs', () => {
+  const tmp = makeTempDir('aw-focus-pin-');
+  const runBaseDir = path.join(tmp, 'runs');
+  fs.mkdirSync(runBaseDir, { recursive: true });
+  try {
+    // Seed an older completed run (simulating yesterday's run)
+    const oldRunDir = path.join(runBaseDir, 'old-completed-run');
+    fs.mkdirSync(oldRunDir, { recursive: true });
+    fs.writeFileSync(path.join(oldRunDir, 'state.json'), JSON.stringify({
+      runId: 'old-completed-run',
+      agentId: 'pi',
+      adapter: 'pi',
+      cwd: tmp,
+      execCwd: tmp,
+      round: 1,
+      status: 'completed',
+      durationMs: 193546,
+      updatedAt: '2026-12-18T08:12:09.000Z',
+      history: [{ round: 1, exitCode: 0, changedFiles: [], newUntrackedFiles: [] }]
+    }, null, 2), 'utf8');
+
+    // Call watch_dispatch with a pre-assigned runId that does NOT exist on disk yet
+    const resp = handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: { name: 'watch_dispatch', arguments: { runId: 'brand-new-preassigned-run' } }
+    }, { baseDir: runBaseDir });
+    assert.equal(resp.result.structuredContent.focus.runId, 'brand-new-preassigned-run');
+    assert.equal(Object.keys(resp.result.structuredContent.initialEvents).length, 0);
+
+    // Ensure rendered UI JS keeps pinnedRunId locked and polls while waiting for it to materialize
+    const html = renderMonitorHtml({ surface: 'inline', mcp: true });
+    assert.match(html, /isWaitingForPinnedTarget/);
+    assert.match(html, /if \(state\.pinnedRunId\)/);
+    assert.match(html, /等待任务 \$\{esc\(pendingId\)\} 启动/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
